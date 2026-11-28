@@ -421,7 +421,7 @@ def run_reconnect(frontend, rex):
         env["SSL_CERT_FILE"] = str(ca)
         rex = shutil.which(rex)
         assert rex, "Rex fixture binary is required (set REX_BIN)"
-        with rex_server(rex, root, env) as (port, api):
+        with rex_server(Path(rex).resolve(), root, env) as (port, api):
             asyncio.run(run_terminal(frontend, root, env, port, api, context))
     print("HTTPS reconnect kept every target, preserved inventory and accepted only fresh input.")
 
