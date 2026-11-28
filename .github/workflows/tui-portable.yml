@@ -9,6 +9,8 @@ on:
       - scripts/smoke-tui-windows.py
       - scripts/stage-tui-pair.py
       - scripts/tui-paste-private.py
+      - scripts/tui_https_fixture.py
+      - scripts/tui_reconnect.py
       - scripts/verify-tui-artifact.py
       - Cargo.lock
       - Cargo.toml

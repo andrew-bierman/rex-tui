@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise bracketed paste through a packaged launcher and disposable Rex."""
+"""Exercise paste or HTTPS reconnection in a packaged TUI and disposable Rex."""
 
 import argparse
 import json
@@ -29,7 +29,14 @@ def stop(process):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", type=Path, help="Path to the packaged rex-tui launcher")
+    parser.add_argument("--reconnect", action="store_true",
+                        help="Cut and restore private HTTPS with a live split workspace (needs OpenSSL)")
     args = parser.parse_args()
+    if args.reconnect:
+        from tui_reconnect import run_reconnect
+
+        run_reconnect(args.launcher.resolve(), os.environ.get("REX_BIN", "rex"))
+        return
     assert subprocess.check_output([args.launcher, "--version"], text=True).startswith("rex-tui ")
     with tempfile.TemporaryDirectory(prefix="rex-tui-paste-") as temp:
         root = Path(temp)
