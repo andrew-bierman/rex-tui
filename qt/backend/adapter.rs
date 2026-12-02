@@ -180,8 +180,10 @@ impl Adapter {
     }
 
     fn target(&self, model: &HostModel) -> Option<Target> {
-        let session = model.selected.as_ref()?;
-        let window = model.window()?;
+        self.target_in(model.selected.as_deref()?, model.window()?)
+    }
+
+    fn target_in(&self, session: &str, window: &session::Window) -> Option<Target> {
         let window_id = window.window_id.as_ref()?;
         let pane = self
             .pane
@@ -191,7 +193,7 @@ impl Adapter {
         let visible =
             visible_terminals(window).any(|block| block.block_id.as_deref() == Some(pane));
         visible.then(|| Target {
-            session: session.clone(),
+            session: session.to_owned(),
             window: window_id.clone(),
             pane: pane.to_owned(),
         })
@@ -430,30 +432,32 @@ impl Adapter {
 
     /// Snapshot a bounded copy of host state, without serializing under its lock.
     pub fn state(&mut self, model: &HostModel) -> Value {
-        let visible: HashSet<_> = model
-            .window()
+        let window = model.display_window();
+        let visible: HashSet<_> = window
             .into_iter()
             .flat_map(visible_terminals)
             .filter_map(|block| block.block_id.as_deref())
             .collect();
         self.frames
             .retain(|pane, _| visible.contains(pane.as_str()));
-        if self.pane.as_deref() == model.focused() {
+        if self.pane.as_deref() == window.and_then(|w| w.focused_block_id.as_deref()) {
             self.pane = None;
         }
-        if self.pane.is_some() && self.target(model).is_none() {
+        let selected_target =
+            |adapter: &Self| adapter.target_in(model.selected.as_deref()?, window?);
+        if self.pane.is_some() && selected_target(self).is_none() {
             self.pane = None;
         }
-        let target = self.target(model);
+        let target = selected_target(self);
         let (terminal_state, frame) = target.as_ref().map_or((Value::Null, Value::Null), |t| {
             self.terminal_value(model, &t.pane)
         });
-        let windows = model.view().map_or_else(Vec::new, |v| {
+        let windows = model.display_view().map_or_else(Vec::new, |v| {
             v.windows.iter().filter_map(|w| {
             Some(json!({"id":w.window_id.as_ref()?,"label":crate::hosts::tab_title(model,w,self.settings.generated_titles),"user_label":w.label.as_deref().unwrap_or("")}))
         }).collect()
         });
-        let (panes, dividers) = model.window().map_or_else(|| (Vec::new(), Vec::new()), |window| {
+        let (panes, dividers) = window.map_or_else(|| (Vec::new(), Vec::new()), |window| {
             let (placements, dividers) = rex_rune::layout::placements(window, None);
             let panes = placements.into_iter().filter_map(|placement| {
                 let block = visible_terminals(window).find(|b| b.block_id.as_ref() == Some(&placement.block))?;
@@ -467,10 +471,10 @@ impl Adapter {
             (panes, dividers)
         });
         json!({"type":"state","version":VERSION,"connected":model.connected,"status":model.status,"epoch":model.connection_epoch,
-            "session":model.selected,"window":model.window().and_then(|w| w.window_id.as_ref()),
+            "session":model.selected,"window":window.and_then(|w| w.window_id.as_ref()),
             "pane":target.as_ref().map(|t| &t.pane),
             "sessions":model.sessions.iter().map(|s| json!({"id":s.session_id,"label":s.label})).collect::<Vec<_>>(),
-            "zoomed":model.window().is_some_and(|window|window.zoomed_block_id.is_some()),
+            "zoomed":window.is_some_and(|w|w.zoomed_block_id.is_some()),
             "windows":windows,"panes":panes,"dividers":dividers,"terminal":terminal_state,"frame":frame,
             "keymap":crate::keymap::state(model, &self.settings, self.keymap_generation),
             "files":self.files.state(model, &self.settings, &self.endpoint),
@@ -938,6 +942,44 @@ mod tests {
         assert_eq!(state["panes"][1]["terminal"]["connected"], true);
         assert_eq!(state["panes"][1]["pane"], "pane-b");
         assert_eq!(state["dividers"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reconnect_projection_keeps_local_selection_until_the_fresh_view_removes_it() {
+        let mut model = split_fixture();
+        let mut adapter = Adapter {
+            pane: Some("pane-b".into()),
+            ..Default::default()
+        };
+        assert_eq!(adapter.state(&model)["pane"], "pane-b");
+
+        let old_view = model.views.remove("session-a").unwrap();
+        model.reconnect_view = Some(("session-a".into(), Arc::new(old_view.clone())));
+        model.connected = false;
+        model.connection_epoch = 1;
+        let paused = adapter.state(&model);
+        assert_eq!(paused["session"], "session-a");
+        assert_eq!(paused["window"], "window-a");
+        assert_eq!(paused["pane"], "pane-b");
+        assert_eq!(paused["terminal"]["connected"], false);
+        let mut request =
+            json!({"epoch":1,"session":"session-a","window":"window-a","pane":"pane-b"});
+        assert!(adapter.connection(&model, &request, false).is_err());
+
+        model.views.insert("session-a".into(), old_view);
+        model.connected = true;
+        let fresh = adapter.state(&model);
+        assert_eq!(fresh["pane"], "pane-b");
+        assert_eq!(fresh["terminal"]["connected"], true);
+        assert!(adapter.connection(&model, &request, false).is_ok());
+        request["epoch"] = json!(0);
+        assert!(adapter.connection(&model, &request, false).is_err());
+
+        // The fresh view wins even if the removed pane's data is still available.
+        model.connected = false;
+        model.views = fixture().views;
+        assert_eq!(adapter.state(&model)["pane"], "pane-a");
+        assert!(adapter.pane.is_none());
     }
 
     #[test]

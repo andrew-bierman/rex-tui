@@ -270,6 +270,9 @@ pub struct HostModel {
     /// Most recent read-only directory reply; only its browser/request may consume it.
     pub directory: Option<Arc<directory::Reply>>,
     pub views: HashMap<String, session::ViewResponse>,
+    /// Last selected view for display while reconnecting. Fresh views and their revisions
+    /// start independently in `views` on each control connection.
+    pub reconnect_view: Option<(String, Arc<session::ViewResponse>)>,
     /// Sessions whose layout is held only for activity: read in the background and never
     /// selected on this connection. The app lists and steps through their tabs only where
     /// it lists them, so knowing a layout is not the same as having opened the session.
@@ -461,7 +464,18 @@ impl HostModel {
         self.views.get(self.selected.as_ref()?)
     }
     pub fn window(&self) -> Option<&session::Window> {
-        let view = self.view()?;
+        self.view().and_then(Self::active_window)
+    }
+    pub fn display_view(&self) -> Option<&session::ViewResponse> {
+        self.view().or_else(|| {
+            let (session, view) = self.reconnect_view.as_ref()?;
+            (!self.connected && self.selected.as_ref() == Some(session)).then_some(view.as_ref())
+        })
+    }
+    pub fn display_window(&self) -> Option<&session::Window> {
+        self.display_view().and_then(Self::active_window)
+    }
+    fn active_window(view: &session::ViewResponse) -> Option<&session::Window> {
         view.windows
             .iter()
             .find(|w| w.window_id == view.active_window_id)
@@ -740,7 +754,9 @@ impl Shared {
         self.update(|m| {
             m.status = status.into();
             m.connected = connected;
-            if !connected {
+            if connected {
+                m.reconnect_view = None;
+            } else {
                 m.clipboard = None;
                 m.keymap = None;
                 m.keymap_revision += 1;
@@ -1498,6 +1514,11 @@ async fn run_host(
                 // refusal or an unconfirmed stop stays: the person has not seen it resolved.
                 if m.server_stop_result.as_deref() == Some(STOP_ACCEPTED) {
                     m.server_stop_result = None;
+                }
+                if let Some(id) = &m.selected
+                    && let Some(view) = m.views.remove(id)
+                {
+                    m.reconnect_view = Some((id.clone(), Arc::new(view)));
                 }
                 m.views.clear();
                 m.background_views.clear();

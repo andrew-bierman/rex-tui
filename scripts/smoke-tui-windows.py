@@ -12,13 +12,13 @@ import json
 import os
 from pathlib import Path
 import shutil
-import socket
-import ssl
 import subprocess
 import tempfile
 import threading
 import time
 import zipfile
+
+from tui_https_fixture import rex_server, test_certificate, tls_relay
 
 
 def wait_for(check, label, seconds=20):
@@ -68,96 +68,6 @@ def install_pair(installer, archive, root, env):
                 or list(rejected.rglob("*.exe"))):
             raise RuntimeError(f"Installer failed the tamper check: {result.stdout}\n{result.stderr}")
     return destination
-
-
-def test_certificate(root, openssl):
-    ca, ca_key = root / "ca.pem", root / "ca.key"
-    cert, key, request = root / "fixture.pem", root / "fixture.key", root / "fixture.csr"
-    extensions = root / "server.ext"
-    extensions.write_text(
-        "basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\n"
-        "extendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature,keyEncipherment\n",
-        encoding="ascii",
-    )
-
-    def certificate(*args):
-        subprocess.run([openssl, *args], check=True, timeout=15, capture_output=True)
-
-    certificate("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                "-subj", "/CN=rex-tui ephemeral CI CA", "-addext", "basicConstraints=critical,CA:TRUE",
-                "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-keyout", ca_key, "-out", ca)
-    certificate("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1",
-                "-keyout", key, "-out", request)
-    certificate("x509", "-req", "-in", request, "-CA", ca, "-CAkey", ca_key,
-                "-set_serial", "1", "-days", "1", "-extfile", extensions, "-out", cert)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
-    return context, ca
-
-
-@contextmanager
-def rex_server(rex, root, env):
-    with socket.socket() as address:
-        address.bind(("127.0.0.1", 0))
-        port = address.getsockname()[1]
-    endpoint = f"http://127.0.0.1:{port}"
-    config = root / "blank.lua"
-    config.touch()
-    log_path = root / "server.log"
-    with log_path.open("wb") as log:
-        process = subprocess.Popen(
-            [rex, "server", "run", "--listen", endpoint, "--allow-anonymous", "--restore=false",
-             "--config", config, "--state-dir", root / "rex-state"],
-            env=env, stdout=log, stderr=log,
-        )
-        try:
-            def sessions():
-                return json.loads(subprocess.check_output(
-                    [rex, "--autostart=false", "--server", endpoint, "api", "call", "session.list", "{}"],
-                    env=env, text=True, timeout=5,
-                ))["sessions"]
-
-            def ready():
-                if process.poll() is not None:
-                    raise RuntimeError(f"Rex server exited {process.returncode}")
-                try:
-                    sessions()
-                    return True
-                except subprocess.CalledProcessError:
-                    return False
-
-            wait_for(ready, "disposable Rex")
-            yield port, sessions
-        finally:
-            if process.poll() is None:
-                process.terminate()
-            process.wait(timeout=10)
-            print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:])
-
-
-async def tls_relay(port, context):
-    async def connect(down_reader, down_writer):
-        up_reader, up_writer = await asyncio.open_connection("127.0.0.1", port)
-
-        async def forward(reader, writer):
-            while data := await reader.read(65536):
-                writer.write(data)
-                await writer.drain()
-
-        tasks = [
-            asyncio.create_task(forward(down_reader, up_writer)),
-            asyncio.create_task(forward(up_reader, down_writer)),
-        ]
-        try:
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            up_writer.close()
-            down_writer.close()
-
-    return await asyncio.start_server(connect, "127.0.0.1", 0, ssl=context)
 
 
 def exercise_conpty(frontend, root, profile, sessions, env):
@@ -211,11 +121,10 @@ def exercise_conpty(frontend, root, profile, sessions, env):
 
 
 async def run_terminal(frontend, root, port, sessions, context, env):
-    async with await tls_relay(port, context) as relay:
-        https_port = relay.sockets[0].getsockname()[1]
+    async with tls_relay(port, context) as relay:
         profile = root / "workspace profile.json"
         profile.write_text(json.dumps({
-            "hosts": [{"label": "Private HTTPS", "endpoint": f"https://127.0.0.1:{https_port}"}],
+            "hosts": [{"label": "Private HTTPS", "endpoint": relay.endpoint}],
         }), encoding="utf-8")
         await asyncio.to_thread(exercise_conpty, frontend, root, profile, sessions, env)
 
@@ -240,7 +149,10 @@ def main():
         # rustls-native-certs honors this process-local trust bundle on Windows.
         env.pop("SSL_CERT_DIR", None)
         env["SSL_CERT_FILE"] = str(ca)
-        with rex_server(args.rex.resolve(), root, env) as (port, sessions):
+        with rex_server(args.rex.resolve(), root, env) as (port, api):
+            def sessions():
+                return api("session.list")["sessions"]
+
             asyncio.run(run_terminal(installed / "rex-tui.exe", root, port, sessions, context, env))
     print("PowerShell installation, package tamper refusal, HTTPS, ConPTY input and clean exit passed.")
 

@@ -247,6 +247,112 @@ async fn bootstrap_is_first_and_newer_pre_response_events_survive() {
 }
 
 #[tokio::test]
+async fn reconnect_keeps_selected_view_while_bootstrap_is_held() {
+    const WINDOW: &str = "window:selected";
+    const BLOCK: &str = "block:selected";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (cut, wait_for_cut) = tokio::sync::oneshot::channel();
+    let (held, wait_for_held) = tokio::sync::oneshot::channel();
+    let (release, wait_for_release) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut first = accept(&listener, "rex.control.v1").await;
+        welcome(&mut first, 10).await;
+        let request = next(&mut first).await;
+        assert_eq!(request["method"], "session.bootstrap");
+        let mut snapshot = boot_with(&[]);
+        snapshot["selected_session"]["view"] = json!({
+            "session_id":SESSION,"revision":9,"active_window_id":WINDOW,
+            "windows":[{"window_id":"window:other"},{"window_id":WINDOW,
+                "focused_block_id":BLOCK,"layers":[{"kind":"tiled",
+                    "layout":{"block_id":BLOCK},"blocks":[{"block_id":BLOCK}]}]}]
+        });
+        reply(&mut first, &request, 90, snapshot.clone()).await;
+        tokio::select! {
+            cut = wait_for_cut => cut.unwrap(),
+            message = first.next() => panic!("unexpected control message: {message:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("cut was not requested"),
+        }
+        drop(first);
+
+        let mut second = accept(&listener, "rex.control.v1").await;
+        let hello = welcome(&mut second, 10).await;
+        assert_eq!(hello["reconnect_token"], "test-token");
+        let request = next(&mut second).await;
+        assert_eq!(request["method"], "session.bootstrap");
+        assert_eq!(request["payload"]["attach_session_ids"], json!([SESSION]));
+        held.send(()).unwrap();
+        tokio::select! {
+            release = wait_for_release => release.unwrap(),
+            message = second.next() => panic!("unexpected request during bootstrap: {message:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("bootstrap was not released"),
+        }
+        // A new connection can start with a lower sequence and view revision.
+        snapshot["selected_session"]["view"]["revision"] = json!(1);
+        reply(&mut second, &request, 1, snapshot).await;
+        let closed = tokio::time::timeout(Duration::from_secs(5), second.next()).await;
+        assert!(
+            matches!(closed, Ok(Some(Ok(Message::Close(_))))),
+            "{closed:?}"
+        );
+    });
+    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+    connected(&host).await;
+    let selection = |model: &HostModel| {
+        let window = model.display_window();
+        (
+            model.selected.clone(),
+            window.and_then(|w| w.window_id.clone()),
+            window.and_then(|w| w.focused_block_id.clone()),
+        )
+    };
+    let expected = (
+        Some(SESSION.into()),
+        Some(WINDOW.into()),
+        Some(BLOCK.into()),
+    );
+    let epoch = {
+        let model = host.model.lock().unwrap();
+        assert_eq!(selection(&model), expected);
+        assert_eq!(model.view().unwrap().revision, 9);
+        model.connection_epoch
+    };
+
+    cut.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(8), wait_for_held)
+        .await
+        .expect("second bootstrap request")
+        .unwrap();
+    let paused = {
+        let model = host.model.lock().unwrap();
+        assert_eq!(model.connection_epoch, epoch + 1);
+        assert!(!model.connected);
+        assert!(model.view().is_none());
+        assert_eq!(model.display_view().unwrap().revision, 9);
+        selection(&model)
+    };
+    release.send(()).unwrap();
+    connected(&host).await;
+    {
+        let model = host.model.lock().unwrap();
+        assert_eq!(model.connection_epoch, epoch + 1);
+        assert_eq!(selection(&model), expected);
+        assert_eq!(model.view().unwrap().revision, 1);
+        assert!(model.reconnect_view.is_none());
+        assert_eq!(model.protocol.bootstrap_requests, 2);
+        assert_eq!(model.protocol.attach_requests, 0);
+    }
+    drop(host);
+    server.await.unwrap();
+    assert_eq!(
+        paused,
+        expected,
+        "selection during bootstrap in epoch {}",
+        epoch + 1
+    );
+}
+
+#[tokio::test]
 async fn unsupported_negotiated_revision_is_rejected() {
     for revision in [9, 14] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
