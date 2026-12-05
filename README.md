@@ -10,43 +10,63 @@ A fictional workspace rendered by rex-tui in Foot. [Reproduce the screenshots](t
 
 ## Install
 
-The installer includes rex-tui and its matching backend. Pick the release
-for your system to see the archives and checksums.
+[rex-tui 0.1.2 preview](https://github.com/andrew-bierman/rex-tui/releases/tag/rex-tui-v0.1.2) is a project
+prerelease. Use the command for your platform from a directory where you want
+to keep the files. Keep the client and its matching backend together.
 
-### Linux x86-64 and ARM64
+To verify a download first, run only the download portion of the command.
+Before extracting or installing the package, compare its digest with [SHA256SUMS](https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/SHA256SUMS).
+Use `sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS, or
+`Get-FileHash FILE -Algorithm SHA256` in PowerShell.
 
-The [0.1.1 Linux preview](https://github.com/andrew-bierman/rex-tui/releases/tag/rex-tui-v0.1.1)
-requires glibc 2.35 or newer.
+### Linux x86-64
+
+The portable Linux archives require glibc 2.35 or newer.
 
 ```sh
-curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.1/rex-tui-installer.sh
-sh rex-tui-installer.sh
+curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-x86_64-unknown-linux-gnu.tar.xz && tar -xf rex-tui-x86_64-unknown-linux-gnu.tar.xz
 ```
 
-### macOS Intel and Apple Silicon
+### Linux ARM64
 
 ```sh
-curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.0/rex-tui-installer.sh
-sh rex-tui-installer.sh
+curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-aarch64-unknown-linux-gnu.tar.xz && tar -xf rex-tui-aarch64-unknown-linux-gnu.tar.xz
+```
+
+### macOS Intel
+
+```sh
+curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-x86_64-apple-darwin.tar.xz && tar -xf rex-tui-x86_64-apple-darwin.tar.xz
+```
+
+### macOS Apple Silicon
+
+```sh
+curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-aarch64-apple-darwin.tar.xz && tar -xf rex-tui-aarch64-apple-darwin.tar.xz
 ```
 
 ### Windows x64
 
-Run in PowerShell, then open a new Windows Terminal tab. Windows connects to a
-remote HTTPS Rex host. See [hosts and profiles](tui/README.md#hosts-and-profiles)
-to set up the endpoint.
+Run in PowerShell. Keep `rex-tui.exe` beside `rex-qt-backend.exe` in the
+extracted directory. Windows connects to a remote HTTPS Rex host. Set up the
+endpoint in [hosts and profiles](tui/README.md#hosts-and-profiles).
 
 ```powershell
-Invoke-WebRequest https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.0/rex-tui-installer.ps1 -OutFile rex-tui-installer.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\rex-tui-installer.ps1
+Invoke-WebRequest -UseBasicParsing -Uri https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-x86_64-pc-windows-msvc.zip -OutFile rex-tui-x86_64-pc-windows-msvc.zip -ErrorAction Stop; Expand-Archive -LiteralPath rex-tui-x86_64-pc-windows-msvc.zip -DestinationPath . -ErrorAction Stop
 ```
 
-On Arch and Omarchy you can also use the [native package](tui/README.md#install-on-arch-linux-and-omarchy).
+### Arch Linux and Omarchy x86-64
+
+The native package installs the `rex-tui` command on your PATH.
+
+```sh
+curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-0.1.2-1-x86_64.pkg.tar.zst && sudo pacman -U rex-tui-0.1.2-1-x86_64.pkg.tar.zst
+```
 
 ## Quick start
 
-1. Start your local Rex server or have the remote endpoint ready. The Linux install instructions require a Discord sign-in. [Rex server setup on Linux](https://www.superlogical.com/rex/docs/linux/installation).
-2. Run `rex-tui` in Foot or another terminal. On Unix it connects to your local Rex server by default. See the [remote hosts and profiles guide](tui/README.md#hosts-and-profiles) for other servers.
+1. Start your local Rex server or have the remote endpoint ready. [Rex server setup on Linux](https://www.superlogical.com/rex/docs/linux/installation).
+2. Run `./rex-tui` from the extracted directory in your terminal (`rex-tui` for the Arch package or `.\rex-tui.exe` in PowerShell). On Unix it connects to your local Rex server by default. See the [remote hosts and profiles guide](tui/README.md#hosts-and-profiles) for other servers.
 3. Press **F2** to create a session on the active host. Use the sidebar arrows and **Enter** to open an existing session or tab.
 
 ![rex-tui first-run screen with a connected Local Rex host and F2 shown as the shortcut to create the first session](docs/images/rex-tui-first-run.png)
@@ -71,7 +91,7 @@ On Arch and Omarchy you can also use the [native package](tui/README.md#install-
 
 A [personal Rex server started over SSH](docs/hosts.md#ssh-setup) runs until stopped or the host restarts. On systemd hosts, logging out ends the server and its sessions unless lingering is enabled.
 
-In the Linux 0.1.1 preview, **/** filters the sidebar, **Alt+/** searches
+In the preview, **/** filters the sidebar, **Alt+/** searches
 pane scrollback, and **Alt+A** jumps between tabs reporting attention.
 **Alt+Shift+Up/Down** reorders the highlighted sidebar row. Foot notifications
 are opt-in. See the [keyboard and settings guide](tui/README.md#controls).
@@ -90,8 +110,6 @@ The roadmap takes its cues from the official [Rex for Mac actions](https://www.s
 | Mouse | Divider resizing, tab context actions, and forwarding for terminal programs that request it |
 | Lua prompts | Support `rex.ui.input` and `rex.ui.pick` after the client can negotiate control API revision 17 or later |
 | Settings | Theme picking and import, key sequences and modes, and terminal display preferences |
-
-The command palette and jump to live output are available on the default branch. The Linux 0.1.1 archives predate those changes.
 
 After the keyboard workflows, the roadmap includes a richer input composer, optional terminal preloading, and a standalone view of an existing pane.
 
