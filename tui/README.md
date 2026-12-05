@@ -6,6 +6,8 @@ create sessions, shell tabs, and split panes on Rex servers.
 
 ## Install on Arch Linux and Omarchy
 
+For the published x86-64 preview package, use the [release install command](../README.md#arch-linux-and-omarchy-x86-64). The steps below build from source.
+
 From the repository root, use mise for the pinned Rust and Zig versions and
 `base-devel` for `makepkg`. Build and install the package with:
 
@@ -197,6 +199,21 @@ Publish TUI releases under `rex-tui-v<version>` tags in the fork. Label test
 builds as prereleases. Attach the Arch package with the TUI and its private
 backend built from the same revision. Use the `pkgrel` in the tag for
 subsequent packages of the same version, for example `rex-tui-v0.1.0-3`.
+
+When updating the root README to a newly published preview, capture its
+GitHub release asset names and digests alongside the unmodified
+`SHA256SUMS` file. This lets the install check run offline. From the
+repository root, set `tag` to the published preview tag and run:
+
+```sh
+tag=rex-tui-v0.1.2
+repo=andrew-bierman/rex-tui
+gh api "repos/$repo/releases/tags/$tag" \
+  --jq '{tag_name,prerelease,assets:[.assets[] | {name,digest}] | sort_by(.name)}' \
+  > "tui/releases/$tag.json"
+gh release download "$tag" -R "$repo" -p SHA256SUMS -O "tui/releases/$tag.SHA256SUMS"
+python3 scripts/check-tui-preview-install.py
+```
 
 Keep shared core and backend changes small. Before merging an upstream sync,
 build the shared backend and verify both consumers against disposable Rex
