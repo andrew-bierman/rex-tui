@@ -38,6 +38,7 @@ What is in this folder, one line per document or subfolder.
 
 ## Plans and design
 
+- [ROADMAP.md](ROADMAP.md): the active go-live slice (`0.11.0`), distinguishing shipped `0.10.1` and landed `Unreleased` work from unbuilt deliverables.
 - [plans/](plans/): plans and design notes for particular pieces of work (the roadmap from 0.5.2, Remote control, Update now for pacman installs, the cross-platform study and the M2.7 toolbar visibility slice), each stating its own status.
 - [design/](design/): the proposed, unimplemented design for consent and the host boundary in the cross-server relay (`client_call_requested`, issue #20).
 

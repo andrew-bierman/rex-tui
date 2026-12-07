@@ -147,3 +147,8 @@ Some probes connect to the configured Rex server and create sessions there. Of t
 ## Shared machine resource protocol
 
 Before heavy builds, test suites or GUI stress probes, read `~/Code/dotfiles/docs/guides/agent-resource-protocol.md` and check live fleet claims with `beadle` / `lease` using a distinct stable `BEADS_ACTOR`. Defer heavy work while another agent holds a live quiet-window claim; never steal it. On Linux, run heavy commands through `leasehold hold --if-unavailable fail` (or launch the agent with `leasehold run`) with truthful slot/memory sizing. Capacity admission does not replace fleet claims. Timing-sensitive measurements additionally require an owned fleet resource claim, recorded load and paired adjacent samples. Preserve owner-only cleanup and isolated GUI/server fixtures.
+
+## Roadmap and queueing
+
+- [docs/ROADMAP.md](docs/ROADMAP.md) is the single concise index of the active go-live slice; [CHANGELOG.md](CHANGELOG.md) (`## Unreleased`) tracks landed-but-unreleased work and [docs/parity-2026-11/GAP-REPORT.md](docs/parity-2026-11/GAP-REPORT.md) holds the full parity matrix. Keep them distinct and never claim unbuilt roadmap items as shipped in `README.md` or `DESIGN.md`.
+- Every `gasgrid-auto` bead must carry explicit verification, CI, PR, and release/deploy acceptance criteria so autonomous workers can execute without human clarification.
