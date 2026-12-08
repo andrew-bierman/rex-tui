@@ -289,3 +289,32 @@ menu still scrolls there.
   CI. No native OS windows, snapping, tile policy, #44 move-to-new-tab or #117.
 - The client adds no layout cache, no optimistic edit, no replay after a connection failure and
   no new settings page or toolbar state.
+
+## Slice 2: pointer drag and 8-way edge/corner resize
+
+- **Header drag-to-move (`panes::header`) and 8-way resize bands (`panes::floating_resize_bands`)**
+  enable pointer repositioning and resizing (`N`, `S`, `E`, `W`, `NE`, `NW`, `SE`, `SW` with
+  `Cursor::ResizeEdge`) for visible, non-minimized floating layers on connected API 13+ hosts
+  when not zoomed.
+- **Transient preview without speculative mutation:** `Workspace::layer_drag` (`LayerDrag` /
+  `LayerDragKind`) tracks `initial` and live `bounds`, passed into `layout::placements_with_layer`
+  during `panes::area`. `HostModel` bounds and focus are never mutated ahead of the server's
+  `session.view` reply.
+- **Clamping & minimum size (`layers::move_bounds`, `layers::resize_bounds`):** Move keeps `[w, h]`
+  unchanged and clamps `[x, y]` within `[0.0, 1.0 - w]` × `[0.0, 1.0 - h]`. Resize clamps all four
+  edges within `[0.0, 1.0]` without shifting the opposite anchor edge and enforces positive minimum
+  fractions (`160.0 / iw` and `96.0 / ih`, clamped to `[0.05, 0.9]`).
+- **Epoch-scoped `LayerTarget` & API 13 gate (`floating::start_layer_drag`,
+  `valid_layer_drag`, `finish_layer_drag`, `cancel_layer_drag`):** Release sends one
+  `session.resize_layer` (`{"session_id", "layer_id", "bounds"}`) only when the captured target
+  still matches the live window, layer, floating/non-minimized state, and connection epoch.
+  Cancelled drags (`Escape` / `g.cancelled()`), zero-movement header clicks, stale/reconnected
+  targets, tiled layers, and API 10–12 hosts emit no resize bands and send zero requests.
+- **Lone floating pane & z-order:** `panes::area` guards `full_bleed` against floating placements
+  so a lone floating pane keeps its bounds and resize bands, and emits each floating layer's
+  resize bands immediately after its own `pane_card`(s) in back-to-front order.
+- **Verification:** Pure bounds/layout unit tests in `src/layers.rs` and `src/layout.rs`,
+  state/validation tests and headless UI pointer drag/resize tests (`panes_area_floating_*`,
+  `panes_area_api12_*`, `panes_area_lone_floating_*`) in `src/app/floating_tests.rs`, plus full
+  `cargo test --locked --all-features`, `cargo fmt --all -- --check`, and
+  `cargo clippy --locked --all-targets --all-features -- -D warnings`.

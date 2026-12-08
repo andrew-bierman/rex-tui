@@ -1879,3 +1879,304 @@ fn layer_drag_aborts_without_request_when_layer_becomes_stale_or_epoch_changes()
     assert!(ws.layer_drag.is_none());
     assert!(rx.try_iter().next().is_none());
 }
+
+fn find_el(rt: &Runtime<Workspace>, key: &str) -> rune::ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing element {key}"))
+}
+
+fn has_el(rt: &Runtime<Workspace>, key: &str) -> bool {
+    rt.elements()
+        .into_iter()
+        .any(|e| e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn panes_area_floating_header_drag_moves_layer_with_preview_and_clamps_to_window() {
+    let (ws, rx) = tiled_and_floating("block:f");
+    let before_bounds = ws.hosts[0].model.views["s"].windows[0].layers[1]
+        .bounds
+        .clone();
+    let mut rt = runtime(ws);
+    let initial_rect = find_el(&rt, "pane:block:f").rect;
+    let hdr = find_el(&rt, "pane-header:block:f");
+    let start = (
+        hdr.rect[0] + hdr.rect[2] / 2.,
+        hdr.rect[1] + hdr.rect[3] / 2.,
+    );
+
+    // Live drag moves preview card without mutating HostModel or sending requests yet.
+    rt.pointer_down(start.0, start.1);
+    rt.pointer_move(start.0 + 40., start.1 + 25.);
+    settle(&mut rt);
+    assert!(rt.state.layer_drag.is_some());
+    let preview_rect = find_el(&rt, "pane:block:f").rect;
+    assert!(preview_rect[0] > initial_rect[0]);
+    assert!(preview_rect[1] > initial_rect[1]);
+    assert_eq!(
+        rt.state.hosts[0].model.views["s"].windows[0].layers[1].bounds,
+        before_bounds
+    );
+    assert!(requests(&rx).is_empty());
+
+    // Release commits a single session.resize_layer with unchanged [w, h].
+    rt.pointer_up(start.0 + 40., start.1 + 25.);
+    settle(&mut rt);
+    assert!(rt.state.layer_drag.is_none());
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "session.resize_layer");
+    assert_eq!(sent[0].1, "s");
+    assert_eq!(sent[0].2["layer_id"], "floating");
+    let bounds = sent[0].2["bounds"].as_array().expect("bounds array");
+    let x = bounds[0].as_f64().unwrap();
+    let y = bounds[1].as_f64().unwrap();
+    let w = bounds[2].as_f64().unwrap();
+    let h = bounds[3].as_f64().unwrap();
+    assert!(x > 0.15 && y > 0.12);
+    assert!((w - 0.7).abs() < 1e-6 && (h - 0.7).abs() < 1e-6);
+
+    // Zero-movement click on header does not send session.resize_layer.
+    rt.pointer_down(start.0, start.1);
+    rt.pointer_up(start.0, start.1);
+    settle(&mut rt);
+    assert!(rt.state.layer_drag.is_none());
+    assert!(requests(&rx).is_empty());
+
+    // Dragging far past the top-left edge clamps to [0.0, 0.0, 0.7, 0.7].
+    let hdr = find_el(&rt, "pane-header:block:f");
+    let start = (
+        hdr.rect[0] + hdr.rect[2] / 2.,
+        hdr.rect[1] + hdr.rect[3] / 2.,
+    );
+    rt.pointer_down(start.0, start.1);
+    rt.pointer_move(start.0 - 2000., start.1 - 2000.);
+    rt.pointer_up(start.0 - 2000., start.1 - 2000.);
+    settle(&mut rt);
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let clamped = sent[0].2["bounds"].as_array().unwrap();
+    assert_eq!(clamped[0].as_f64().unwrap(), 0.0);
+    assert_eq!(clamped[1].as_f64().unwrap(), 0.0);
+    assert!((clamped[2].as_f64().unwrap() - 0.7).abs() < 1e-6);
+    assert!((clamped[3].as_f64().unwrap() - 0.7).abs() < 1e-6);
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn panes_area_floating_resize_bands_resize_all_eight_edges_and_enforce_minimums() {
+    let edges = [
+        rune::WindowEdge::North,
+        rune::WindowEdge::South,
+        rune::WindowEdge::East,
+        rune::WindowEdge::West,
+        rune::WindowEdge::NorthEast,
+        rune::WindowEdge::NorthWest,
+        rune::WindowEdge::SouthEast,
+        rune::WindowEdge::SouthWest,
+    ];
+    let (ws, rx) = tiled_and_floating("block:f");
+    let mut rt = runtime(ws);
+
+    for edge in edges {
+        let band = find_el(&rt, &format!("layer-resize:floating:{edge:?}"));
+        let cx = band.rect[0] + band.rect[2] / 2.;
+        let cy = band.rect[1] + band.rect[3] / 2.;
+        let (dx, dy) = match edge {
+            rune::WindowEdge::North => (0., -20.),
+            rune::WindowEdge::South => (0., 20.),
+            rune::WindowEdge::East => (20., 0.),
+            rune::WindowEdge::West => (-20., 0.),
+            rune::WindowEdge::NorthEast => (20., -20.),
+            rune::WindowEdge::NorthWest => (-20., -20.),
+            rune::WindowEdge::SouthEast => (20., 20.),
+            rune::WindowEdge::SouthWest => (-20., 20.),
+        };
+        rt.pointer_down(cx, cy);
+        rt.pointer_move(cx + dx, cy + dy);
+        rt.pointer_up(cx + dx, cy + dy);
+        settle(&mut rt);
+        let sent = requests(&rx);
+        assert_eq!(sent.len(), 1, "expected 1 request for {edge:?}: {sent:?}");
+        assert_eq!(sent[0].0, "session.resize_layer");
+        let b = sent[0].2["bounds"].as_array().unwrap();
+        let x = b[0].as_f64().unwrap();
+        let y = b[1].as_f64().unwrap();
+        let w = b[2].as_f64().unwrap();
+        let h = b[3].as_f64().unwrap();
+        assert!(x >= 0.0 && y >= 0.0 && x + w <= 1.0 && y + h <= 1.0);
+        assert!(w > 0.0 && h > 0.0);
+    }
+
+    // Dragging SouthEast far inward enforces positive minimum size without shifting [x, y].
+    let se = find_el(&rt, "layer-resize:floating:SouthEast");
+    let cx = se.rect[0] + se.rect[2] / 2.;
+    let cy = se.rect[1] + se.rect[3] / 2.;
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx - 2000., cy - 2000.);
+    rt.pointer_up(cx - 2000., cy - 2000.);
+    settle(&mut rt);
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1);
+    let b = sent[0].2["bounds"].as_array().unwrap();
+    assert!((b[0].as_f64().unwrap() - 0.15).abs() < 1e-6);
+    assert!((b[1].as_f64().unwrap() - 0.12).abs() < 1e-6);
+    assert!(b[2].as_f64().unwrap() >= 0.05);
+    assert!(b[3].as_f64().unwrap() >= 0.05);
+
+    // Dragging NorthWest far outward clamps to [0.0, 0.0] and preserves opposite anchor [0.85, 0.82].
+    let nw = find_el(&rt, "layer-resize:floating:NorthWest");
+    let cx = nw.rect[0] + nw.rect[2] / 2.;
+    let cy = nw.rect[1] + nw.rect[3] / 2.;
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx - 2000., cy - 2000.);
+    rt.pointer_up(cx - 2000., cy - 2000.);
+    settle(&mut rt);
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1);
+    let b = sent[0].2["bounds"].as_array().unwrap();
+    assert_eq!(b[0].as_f64().unwrap(), 0.0);
+    assert_eq!(b[1].as_f64().unwrap(), 0.0);
+    assert!((b[2].as_f64().unwrap() - 0.85).abs() < 1e-6);
+    assert!((b[3].as_f64().unwrap() - 0.82).abs() < 1e-6);
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn panes_area_floating_drag_cancel_and_stale_target_abort_without_request() {
+    // Escape mid-drag cancels without sending session.resize_layer.
+    let (ws, rx) = tiled_and_floating("block:f");
+    let mut rt = runtime(ws);
+    let hdr = find_el(&rt, "pane-header:block:f");
+    let start = (
+        hdr.rect[0] + hdr.rect[2] / 2.,
+        hdr.rect[1] + hdr.rect[3] / 2.,
+    );
+    rt.pointer_down(start.0, start.1);
+    rt.pointer_move(start.0 + 40., start.1 + 30.);
+    settle(&mut rt);
+    assert!(rt.state.layer_drag.is_some());
+    press(&mut rt, Key::Escape);
+    rt.pointer_up(start.0 + 40., start.1 + 30.);
+    settle(&mut rt);
+    assert!(rt.state.layer_drag.is_none());
+    assert!(requests(&rx).is_empty());
+
+    // Connection epoch change mid-drag aborts cleanly with zero requests.
+    let se = find_el(&rt, "layer-resize:floating:SouthEast");
+    let cx = se.rect[0] + se.rect[2] / 2.;
+    let cy = se.rect[1] + se.rect[3] / 2.;
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx + 30., cy + 30.);
+    settle(&mut rt);
+    assert!(rt.state.layer_drag.is_some());
+    rt.update(|s, _| s.hosts[0].model.connection_epoch += 1);
+    rt.pointer_up(cx + 30., cy + 30.);
+    settle(&mut rt);
+    assert!(rt.state.layer_drag.is_none());
+    assert!(requests(&rx).is_empty());
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn panes_area_api12_emits_no_resize_bands_and_tiled_divider_drag_unchanged() {
+    let (ws, rx) = floating_workspace(
+        12,
+        vec![
+            tiled(&["block:a", "block:b"]),
+            layer("floating", None, &["block:f"]),
+        ],
+        "block:f",
+    );
+    let mut rt = runtime(ws);
+    for edge in [
+        rune::WindowEdge::North,
+        rune::WindowEdge::South,
+        rune::WindowEdge::East,
+        rune::WindowEdge::West,
+        rune::WindowEdge::NorthEast,
+        rune::WindowEdge::NorthWest,
+        rune::WindowEdge::SouthEast,
+        rune::WindowEdge::SouthWest,
+    ] {
+        assert!(
+            !has_el(&rt, &format!("layer-resize:floating:{edge:?}")),
+            "API 12 must not emit floating resize band {edge:?}"
+        );
+    }
+
+    // Header drag on API 12 does nothing.
+    let hdr = find_el(&rt, "pane-header:block:f");
+    let start = (
+        hdr.rect[0] + hdr.rect[2] / 2.,
+        hdr.rect[1] + hdr.rect[3] / 2.,
+    );
+    rt.pointer_down(start.0, start.1);
+    rt.pointer_move(start.0 + 40., start.1 + 30.);
+    rt.pointer_up(start.0 + 40., start.1 + 30.);
+    settle(&mut rt);
+    assert!(rt.state.layer_drag.is_none());
+    assert!(requests(&rx).is_empty());
+
+    // Tiled divider drag still sends session.resize_pane.
+    let div = rt
+        .elements()
+        .into_iter()
+        .find(|el| el.key.as_deref().is_some_and(|k| k.starts_with("divider:")))
+        .expect("tiled divider");
+    let cx = div.rect[0] + div.rect[2] / 2.;
+    let cy = div.rect[1] + div.rect[3] / 2.;
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx + 40., cy);
+    rt.pointer_up(cx + 40., cy);
+    settle(&mut rt);
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "session.resize_pane");
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn panes_area_lone_floating_pane_does_not_full_bleed_and_preserves_z_order() {
+    let (ws, _rx) = floating_workspace(13, vec![layer("floating", None, &["block:f"])], "block:f");
+    let rt = runtime(ws);
+    let area = find_el(&rt, "panes").rect;
+    let card = find_el(&rt, "pane:block:f").rect;
+    assert!(
+        card[2] < area[2] * 0.85 && card[3] < area[3] * 0.85,
+        "lone floating pane must not full-bleed: card={card:?} area={area:?}"
+    );
+    assert!(has_el(&rt, "layer-resize:floating:SouthEast"));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+
+    let (ws, _rx) = floating_workspace(
+        13,
+        vec![
+            tiled(&["block:a"]),
+            layer("back", None, &["block:b"]),
+            layer("front", None, &["block:f"]),
+        ],
+        "block:f",
+    );
+    let rt = runtime(ws);
+    let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+    let back_band = keys
+        .iter()
+        .position(|k| k == "layer-resize:back:SouthEast")
+        .expect("back band");
+    let front_card = keys
+        .iter()
+        .position(|k| k == "pane:block:f")
+        .expect("front card");
+    let front_band = keys
+        .iter()
+        .position(|k| k == "layer-resize:front:SouthEast")
+        .expect("front band");
+    assert!(
+        back_band < front_card && front_card < front_band,
+        "floating resize bands must stay in back-to-front layer order"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}

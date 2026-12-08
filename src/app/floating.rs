@@ -437,7 +437,6 @@ impl Workspace {
     /// Begin a transient pointer move or resize drag for the visible floating layer holding
     /// `block`, without mutating `HostModel`. Refuses disconnected or pre-API-13 hosts, tiled
     /// or minimized layers, and layers without 4 finite bounds.
-    #[cfg_attr(not(test), allow(dead_code))] // Wired by floating-layer drag UI (§3).
     pub fn start_layer_drag(&mut self, block: &str, kind: LayerDragKind) {
         self.layer_drag = None;
         if self.layer_gate().is_some() {
@@ -472,7 +471,6 @@ impl Workspace {
         });
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // Wired by floating-layer drag UI (§3).
     fn layer_drag_valid(&self, drag: &LayerDrag) -> bool {
         if self.layer_context_blocked(&drag.target).is_some() {
             return false;
@@ -488,7 +486,6 @@ impl Workspace {
 
     /// Return the active floating-layer drag if its captured target still matches the live view
     /// and connection epoch, and remains visible and floating.
-    #[cfg_attr(not(test), allow(dead_code))] // Wired by floating-layer drag UI (§3).
     pub fn valid_layer_drag(&self) -> Option<&LayerDrag> {
         self.layer_drag
             .as_ref()
@@ -497,7 +494,6 @@ impl Workspace {
 
     /// Commit the active floating-layer drag as a single `session.resize_layer` request if its
     /// captured target is still valid; otherwise clear state and send nothing.
-    #[cfg_attr(not(test), allow(dead_code))] // Wired by floating-layer drag UI (§3).
     pub fn finish_layer_drag(&mut self) {
         let Some(drag) = self.layer_drag.take() else {
             return;
@@ -513,7 +509,6 @@ impl Workspace {
     }
 
     /// Discard any active floating-layer drag without sending a request.
-    #[cfg_attr(not(test), allow(dead_code))] // Wired by floating-layer drag UI (§3).
     pub fn cancel_layer_drag(&mut self) {
         self.layer_drag = None;
     }

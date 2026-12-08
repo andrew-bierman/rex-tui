@@ -48,14 +48,12 @@ pub struct DividerDrag {
     pub ratio: f64,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // Wired by floating-layer drag UI (§3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerDragKind {
     Move,
     Resize(rune::WindowEdge),
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // Wired by floating-layer drag UI (§3).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerDrag {
     pub target: LayerTarget,

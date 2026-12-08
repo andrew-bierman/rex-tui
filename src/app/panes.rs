@@ -13,16 +13,19 @@ use super::{
     term::{self, CursorLook, GridLook, Metrics, MouseGesture},
     theme::*,
     widgets::{Pill, pill},
-    workspace::{DividerDrag, Workspace},
+    workspace::{DividerDrag, LayerDragKind, Workspace},
 };
 use rex_rune::{
     connection::Command,
-    layout,
+    layers, layout,
     settings::{PaneDensity, PaneHeader},
     terminal::selection::Phase as SelectionPhase,
 };
 use rexrs::api::session::Window;
-use rune::{Cursor, El, Phase, PointerButton, PointerEvent, Tx, WheelEvent, col, el, row, text};
+use rune::{
+    Cursor, Drag, El, Phase, PointerButton, PointerEvent, Tx, WheelEvent, WindowEdge, col, el, row,
+    text,
+};
 use std::borrow::Cow;
 
 /// The area cards are laid out in, in the pane area's own points.
@@ -82,6 +85,163 @@ enum CardState {
     Plain,
 }
 
+fn can_drag_floating_layer(s: &Workspace, window: &Window, block: &str) -> bool {
+    window.zoomed_block_id.is_none()
+        && s.layer_gate().is_none()
+        && layers::layer_of(window, block)
+            .is_some_and(|layer| layers::floating(layer) && !layers::minimized(layer))
+}
+
+fn layer_resize_edge(edge: WindowEdge) -> layers::ResizeEdge {
+    match edge {
+        WindowEdge::North => layers::ResizeEdge::North,
+        WindowEdge::South => layers::ResizeEdge::South,
+        WindowEdge::East => layers::ResizeEdge::East,
+        WindowEdge::West => layers::ResizeEdge::West,
+        WindowEdge::NorthEast => layers::ResizeEdge::NorthEast,
+        WindowEdge::NorthWest => layers::ResizeEdge::NorthWest,
+        WindowEdge::SouthEast => layers::ResizeEdge::SouthEast,
+        WindowEdge::SouthWest => layers::ResizeEdge::SouthWest,
+    }
+}
+
+fn handle_layer_drag(s: &mut Workspace, block: &str, kind: LayerDragKind, g: &Drag, tx: &mut Tx) {
+    if g.phase == Phase::Down {
+        s.start_layer_drag(block, kind);
+    }
+    if g.phase == Phase::Up && g.cancelled() {
+        s.cancel_layer_drag();
+        tx.instant();
+        return;
+    }
+    let [_, _, iw, ih] = inner(s);
+    let scale = s.ui_scale() as f64;
+    let valid = s.valid_layer_drag().is_some();
+    if !valid {
+        s.cancel_layer_drag();
+        tx.instant();
+        return;
+    }
+    let (dx, dy) = if iw > 0. && ih > 0. && scale > 0. {
+        (
+            g.dx as f64 / (iw as f64 * scale),
+            g.dy as f64 / (ih as f64 * scale),
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    let min_w = if iw > 0. {
+        (160.0 / iw as f64).clamp(0.05, 0.9)
+    } else {
+        0.05
+    };
+    let min_h = if ih > 0. {
+        (96.0 / ih as f64).clamp(0.05, 0.9)
+    } else {
+        0.05
+    };
+    let unchanged = if let Some(drag) = s.layer_drag.as_mut() {
+        drag.bounds = match drag.kind {
+            LayerDragKind::Move => layers::move_bounds(drag.initial, dx, dy),
+            LayerDragKind::Resize(edge) => {
+                layers::resize_bounds(drag.initial, layer_resize_edge(edge), dx, dy, min_w, min_h)
+            }
+        };
+        drag.bounds == drag.initial
+    } else {
+        true
+    };
+    tx.instant();
+    if g.phase == Phase::Up {
+        if unchanged {
+            s.cancel_layer_drag();
+        } else {
+            s.finish_layer_drag();
+        }
+    }
+}
+
+fn floating_resize_bands(layer_id: &str, block: &str, rect: [f32; 4]) -> Vec<El> {
+    let [rx, ry, rw, rh] = rect;
+    if rw <= 0. || rh <= 0. {
+        return Vec::new();
+    }
+    let b = 6.0_f32;
+    let half = b / 2.;
+    let corner = 10.0_f32.min(rw / 2.).min(rh / 2.);
+    let edges = [
+        (
+            WindowEdge::North,
+            rx + corner,
+            ry - half,
+            (rw - 2. * corner).max(0.),
+            b,
+        ),
+        (
+            WindowEdge::South,
+            rx + corner,
+            ry + rh - half,
+            (rw - 2. * corner).max(0.),
+            b,
+        ),
+        (
+            WindowEdge::West,
+            rx - half,
+            ry + corner,
+            b,
+            (rh - 2. * corner).max(0.),
+        ),
+        (
+            WindowEdge::East,
+            rx + rw - half,
+            ry + corner,
+            b,
+            (rh - 2. * corner).max(0.),
+        ),
+        (
+            WindowEdge::NorthWest,
+            rx - half,
+            ry - half,
+            corner + half,
+            corner + half,
+        ),
+        (
+            WindowEdge::NorthEast,
+            rx + rw - corner,
+            ry - half,
+            corner + half,
+            corner + half,
+        ),
+        (
+            WindowEdge::SouthWest,
+            rx - half,
+            ry + rh - corner,
+            corner + half,
+            corner + half,
+        ),
+        (
+            WindowEdge::SouthEast,
+            rx + rw - corner,
+            ry + rh - corner,
+            corner + half,
+            corner + half,
+        ),
+    ];
+    edges
+        .into_iter()
+        .map(|(edge, x, y, w, h)| {
+            let drag_block = block.to_owned();
+            el().key(format!("layer-resize:{layer_id}:{edge:?}"))
+                .absolute(x, y)
+                .size(w, h)
+                .cursor(Cursor::ResizeEdge(edge))
+                .on_drag(move |s: &mut Workspace, g, tx| {
+                    handle_layer_drag(s, &drag_block, LayerDragKind::Resize(edge), g, tx);
+                })
+        })
+        .collect()
+}
+
 fn header(
     s: &Workspace,
     window: &Window,
@@ -123,6 +283,14 @@ fn header(
         .on_secondary_press(move |s: &mut Workspace, p, _| {
             s.pane_menu(menu_id.clone(), Some((p.x, p.y)))
         });
+    let h = if can_drag_floating_layer(s, window, block) {
+        let drag_id = block.to_owned();
+        h.on_drag(move |s: &mut Workspace, g, tx| {
+            handle_layer_drag(s, &drag_id, LayerDragKind::Move, g, tx);
+        })
+    } else {
+        h
+    };
     // The pane's own program before its name, as the title row draws the lone pane's: the
     // tab glyph rule, lit with its pane, and faded with the name where headers fade. The
     // glyph is decided from the room the row will have: its pads and gaps, the buttons it
@@ -877,11 +1045,20 @@ pub fn area(s: &Workspace, px: f32) -> El {
     let focused = s.focused_block();
     let target = target_block(s);
     let preview = s.drag.as_ref().map(|d| (d.divider.key(), d.ratio));
-    let (panes, dividers) =
-        layout::placements(current, preview.as_ref().map(|(k, r)| (k.as_str(), *r)));
+    let layer_preview = s
+        .valid_layer_drag()
+        .map(|d| (d.target.layer.as_str(), d.bounds));
+    let (panes, dividers) = layout::placements_with_layer(
+        current,
+        preview.as_ref().map(|(k, r)| (k.as_str(), *r)),
+        layer_preview,
+    );
+    let can_resize_layers = current.zoomed_block_id.is_none() && s.layer_gate().is_none();
     let bleed = full_bleed(s, current);
-    for placement in panes {
-        let rect = if bleed {
+    let mut panes = panes.into_iter().peekable();
+    while let Some(placement) = panes.next() {
+        let pane_bleed = bleed && !placement.floating;
+        let rect = if pane_bleed {
             [0., 0., s.area[2], s.area[3]]
         } else {
             card_rect(s, placement.rect)
@@ -904,8 +1081,32 @@ pub fn area(s: &Workspace, px: f32) -> El {
             &m,
             state,
             is_focus && s.panel.is_none(),
-            bleed || s.settings.pane_density == PaneDensity::Compact,
+            pane_bleed || s.settings.pane_density == PaneDensity::Compact,
         ));
+        let layer_ends = panes
+            .peek()
+            .is_none_or(|next| next.layer_id != placement.layer_id);
+        if can_resize_layers
+            && placement.floating
+            && layer_ends
+            && let Some(layer_id) = placement.layer_id.as_deref()
+            && let Some(layer) = current
+                .layers
+                .iter()
+                .find(|l| l.layer_id.as_deref() == Some(layer_id))
+            && layers::floating(layer)
+            && !layers::minimized(layer)
+        {
+            let bounds = layer_preview
+                .filter(|(id, _)| *id == layer_id)
+                .map(|(_, b)| b)
+                .or_else(|| layer.bounds.as_slice().try_into().ok())
+                .unwrap_or([0., 0., 1., 1.]);
+            let layer_rect = card_rect(s, bounds);
+            for band in floating_resize_bands(layer_id, &placement.block, layer_rect) {
+                area = area.child(band);
+            }
+        }
     }
     let [ix, iy, iw, ih] = inner(s);
     for divider in dividers {
