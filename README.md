@@ -10,12 +10,12 @@ A fictional workspace rendered by rex-tui in Foot. [Reproduce the screenshots](t
 
 ## Install
 
-[rex-tui 0.1.2 preview](https://github.com/andrew-bierman/rex-tui/releases/tag/rex-tui-v0.1.2) is a project
+[rex-tui 0.1.3 preview](https://github.com/andrew-bierman/rex-tui/releases/tag/rex-tui-v0.1.3) is a project
 prerelease. Use the command for your platform from a directory where you want
 to keep the files. Keep the client and its matching backend together.
 
 To verify a download first, run only the download portion of the command.
-Before extracting or installing the package, compare its digest with [SHA256SUMS](https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/SHA256SUMS).
+Before extracting or installing the package, compare its digest with [SHA256SUMS](https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.3/SHA256SUMS).
 Use `sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS, or
 `Get-FileHash FILE -Algorithm SHA256` in PowerShell.
 
@@ -24,25 +24,25 @@ Use `sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS, or
 The portable Linux archives require glibc 2.35 or newer.
 
 ```sh
-curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-x86_64-unknown-linux-gnu.tar.xz && tar -xf rex-tui-x86_64-unknown-linux-gnu.tar.xz
+curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.3/rex-tui-x86_64-unknown-linux-gnu.tar.xz && tar -xf rex-tui-x86_64-unknown-linux-gnu.tar.xz
 ```
 
 ### Linux ARM64
 
 ```sh
-curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-aarch64-unknown-linux-gnu.tar.xz && tar -xf rex-tui-aarch64-unknown-linux-gnu.tar.xz
+curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.3/rex-tui-aarch64-unknown-linux-gnu.tar.xz && tar -xf rex-tui-aarch64-unknown-linux-gnu.tar.xz
 ```
 
 ### macOS Intel
 
 ```sh
-curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-x86_64-apple-darwin.tar.xz && tar -xf rex-tui-x86_64-apple-darwin.tar.xz
+curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.3/rex-tui-x86_64-apple-darwin.tar.xz && tar -xf rex-tui-x86_64-apple-darwin.tar.xz
 ```
 
 ### macOS Apple Silicon
 
 ```sh
-curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-aarch64-apple-darwin.tar.xz && tar -xf rex-tui-aarch64-apple-darwin.tar.xz
+curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.3/rex-tui-aarch64-apple-darwin.tar.xz && tar -xf rex-tui-aarch64-apple-darwin.tar.xz
 ```
 
 ### Windows x64
@@ -52,7 +52,7 @@ extracted directory. Windows connects to a remote HTTPS Rex host. Set up the
 endpoint in [hosts and profiles](tui/README.md#hosts-and-profiles).
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing -Uri https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-x86_64-pc-windows-msvc.zip -OutFile rex-tui-x86_64-pc-windows-msvc.zip -ErrorAction Stop; Expand-Archive -LiteralPath rex-tui-x86_64-pc-windows-msvc.zip -DestinationPath . -ErrorAction Stop
+Invoke-WebRequest -UseBasicParsing -Uri https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.3/rex-tui-x86_64-pc-windows-msvc.zip -OutFile rex-tui-x86_64-pc-windows-msvc.zip -ErrorAction Stop; Expand-Archive -LiteralPath rex-tui-x86_64-pc-windows-msvc.zip -DestinationPath . -ErrorAction Stop
 ```
 
 ### Arch Linux and Omarchy x86-64
@@ -60,13 +60,13 @@ Invoke-WebRequest -UseBasicParsing -Uri https://github.com/andrew-bierman/rex-tu
 The native package installs the `rex-tui` command on your PATH.
 
 ```sh
-curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.2/rex-tui-0.1.2-1-x86_64.pkg.tar.zst && sudo pacman -U rex-tui-0.1.2-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0.1.3/rex-tui-0.1.3-1-x86_64.pkg.tar.zst && sudo pacman -U rex-tui-0.1.3-1-x86_64.pkg.tar.zst
 ```
 
 ## Quick start
 
 1. Start your local Rex server or have the remote endpoint ready. [Rex server setup on Linux](https://www.superlogical.com/rex/docs/linux/installation).
-2. Run `./rex-tui` from the extracted directory in your terminal (`rex-tui` for the Arch package or `.\rex-tui.exe` in PowerShell). On Unix it connects to your local Rex server by default. See the [remote hosts and profiles guide](tui/README.md#hosts-and-profiles) for other servers.
+2. Run `./rex-tui` from the extracted directory in your terminal (`rex-tui` for the Arch package or `.\rex-tui.exe` in PowerShell). To run `rex-tui` from anywhere, move it into `~/.local/bin` or another directory on your `PATH`. On Unix it connects to your local Rex server by default. See the [remote hosts and profiles guide](tui/README.md#hosts-and-profiles) for other servers.
 3. Press **F2** to create a session on the active host. Use the sidebar arrows and **Enter** to open an existing session or tab.
 
 ![rex-tui first-run screen with a connected Local Rex host and F2 shown as the shortcut to create the first session](docs/images/rex-tui-first-run.png)
