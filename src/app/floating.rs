@@ -6,7 +6,7 @@
 use super::{
     activity,
     panel::{LayerAction, LayerTarget, PaneTarget, Panel, PanelKind},
-    workspace::Workspace,
+    workspace::{LayerDrag, LayerDragKind, Workspace},
 };
 use rex_rune::{connection::HostCommand, layers};
 use rexrs::api::session::{Layer, Window};
@@ -432,6 +432,85 @@ impl Workspace {
             "focus": true,
         });
         self.open_terminal(host, "session.new_layer", payload, session, from);
+    }
+
+    /// Begin a transient pointer move or resize drag for the visible floating layer holding
+    /// `block`, without mutating `HostModel`. Refuses disconnected or pre-API-13 hosts, tiled
+    /// or minimized layers, and layers without 4 finite bounds.
+    pub fn start_layer_drag(&mut self, block: &str, kind: LayerDragKind) {
+        self.layer_drag = None;
+        if self.layer_gate().is_some() {
+            return;
+        }
+        let Some(session) = self.model().selected.clone() else {
+            return;
+        };
+        let Some(window) = self.model().window() else {
+            return;
+        };
+        let Some(layer) = layers::layer_of(window, block) else {
+            return;
+        };
+        if !layers::floating(layer) || layers::minimized(layer) {
+            return;
+        }
+        let Ok(initial): Result<[f64; 4], _> = layer.bounds.as_slice().try_into() else {
+            return;
+        };
+        if !initial.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let Some(target) = self.layer_target_in(self.active, &session, window, layer, block) else {
+            return;
+        };
+        self.layer_drag = Some(LayerDrag {
+            target,
+            kind,
+            initial,
+            bounds: initial,
+        });
+    }
+
+    fn layer_drag_valid(&self, drag: &LayerDrag) -> bool {
+        if self.layer_context_blocked(&drag.target).is_some() {
+            return false;
+        }
+        let Some(layer) = self.current_layer(&drag.target) else {
+            return false;
+        };
+        layers::floating(layer)
+            && !layers::minimized(layer)
+            && drag.initial.iter().all(|v| v.is_finite())
+            && drag.bounds.iter().all(|v| v.is_finite())
+    }
+
+    /// Return the active floating-layer drag if its captured target still matches the live view
+    /// and connection epoch, and remains visible and floating.
+    pub fn valid_layer_drag(&self) -> Option<&LayerDrag> {
+        self.layer_drag
+            .as_ref()
+            .filter(|drag| self.layer_drag_valid(drag))
+    }
+
+    /// Commit the active floating-layer drag as a single `session.resize_layer` request if its
+    /// captured target is still valid; otherwise clear state and send nothing.
+    pub fn finish_layer_drag(&mut self) {
+        let Some(drag) = self.layer_drag.take() else {
+            return;
+        };
+        if !self.layer_drag_valid(&drag) {
+            return;
+        }
+        self.layer_request(
+            &drag.target,
+            "session.resize_layer",
+            json!({"layer_id": drag.target.layer, "bounds": drag.bounds}),
+        );
+    }
+
+    /// Discard any active floating-layer drag without sending a request.
+    pub fn cancel_layer_drag(&mut self) {
+        self.layer_drag = None;
     }
 }
 

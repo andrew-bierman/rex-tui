@@ -197,6 +197,85 @@ pub fn tiled_anchor(window: &Window, block: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Which outer edge or corner of a floating layer is being dragged to resize.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeEdge {
+    North,
+    South,
+    East,
+    West,
+    NorthEast,
+    NorthWest,
+    SouthEast,
+    SouthWest,
+}
+
+fn finite_or(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() { v } else { fallback }
+}
+
+/// Translate a floating layer's normalized `[x, y, w, h]` bounds by `(dx, dy)` while keeping
+/// its size unchanged and clamping `[x, y]` so the layer remains inside `[0.0, 1.0]`.
+pub fn move_bounds(initial: [f64; 4], dx: f64, dy: f64) -> [f64; 4] {
+    let w = finite_or(initial[2], 0.0).clamp(0.0, 1.0);
+    let h = finite_or(initial[3], 0.0).clamp(0.0, 1.0);
+    let x = (finite_or(initial[0], 0.0) + finite_or(dx, 0.0)).clamp(0.0, (1.0 - w).max(0.0));
+    let y = (finite_or(initial[1], 0.0) + finite_or(dy, 0.0)).clamp(0.0, (1.0 - h).max(0.0));
+    [x, y, w, h]
+}
+
+/// Resize a floating layer's normalized `[x, y, w, h]` bounds along `edge` by `(dx, dy)`,
+/// clamping all four edges within `[0.0, 1.0]` and enforcing positive minimum `(min_w, min_h)`
+/// without shifting the opposite anchor edge.
+pub fn resize_bounds(
+    initial: [f64; 4],
+    edge: ResizeEdge,
+    dx: f64,
+    dy: f64,
+    min_w: f64,
+    min_h: f64,
+) -> [f64; 4] {
+    let dx = finite_or(dx, 0.0);
+    let dy = finite_or(dy, 0.0);
+    let min_w = finite_or(min_w, 0.05).clamp(1e-4, 1.0);
+    let min_h = finite_or(min_h, 0.05).clamp(1e-4, 1.0);
+
+    let left0 = finite_or(initial[0], 0.0).clamp(0.0, 1.0);
+    let top0 = finite_or(initial[1], 0.0).clamp(0.0, 1.0);
+    let right0 = (left0 + finite_or(initial[2], 0.0).max(0.0)).clamp(left0, 1.0);
+    let bottom0 = (top0 + finite_or(initial[3], 0.0).max(0.0)).clamp(top0, 1.0);
+
+    let (left, right) = match edge {
+        ResizeEdge::West | ResizeEdge::NorthWest | ResizeEdge::SouthWest => {
+            let eff_min_w = min_w.min(right0);
+            let left = (left0 + dx).clamp(0.0, (right0 - eff_min_w).max(0.0));
+            (left, right0)
+        }
+        ResizeEdge::East | ResizeEdge::NorthEast | ResizeEdge::SouthEast => {
+            let eff_min_w = min_w.min(1.0 - left0);
+            let right = (right0 + dx).clamp((left0 + eff_min_w).min(1.0), 1.0);
+            (left0, right)
+        }
+        ResizeEdge::North | ResizeEdge::South => (left0, right0),
+    };
+
+    let (top, bottom) = match edge {
+        ResizeEdge::North | ResizeEdge::NorthEast | ResizeEdge::NorthWest => {
+            let eff_min_h = min_h.min(bottom0);
+            let top = (top0 + dy).clamp(0.0, (bottom0 - eff_min_h).max(0.0));
+            (top, bottom0)
+        }
+        ResizeEdge::South | ResizeEdge::SouthEast | ResizeEdge::SouthWest => {
+            let eff_min_h = min_h.min(1.0 - top0);
+            let bottom = (bottom0 + dy).clamp((top0 + eff_min_h).min(1.0), 1.0);
+            (top0, bottom)
+        }
+        ResizeEdge::East | ResizeEdge::West => (top0, bottom0),
+    };
+
+    [left, top, right - left, bottom - top]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,5 +397,98 @@ mod tests {
         alone.layers[0].blocks = alone.layers[0].blocks[..1].to_vec();
         assert_eq!(tiled_anchor(&alone, "f").as_deref(), Some("a"));
         assert_eq!(tiled_anchor(&alone, "a"), None);
+    }
+
+    fn approx_bounds(actual: [f64; 4], expected: [f64; 4]) {
+        for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert!(
+                (a - e).abs() < 1e-9,
+                "index {i}: expected {e}, got {a} (actual={actual:?}, expected={expected:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn move_bounds_preserves_size_and_clamps_inside_window() {
+        let initial = [0.2, 0.3, 0.4, 0.3];
+        approx_bounds(move_bounds(initial, 0.1, -0.1), [0.3, 0.2, 0.4, 0.3]);
+        // Clamp at top-left origin.
+        approx_bounds(move_bounds(initial, -0.5, -0.8), [0.0, 0.0, 0.4, 0.3]);
+        // Clamp at bottom-right boundary without shrinking size.
+        approx_bounds(move_bounds(initial, 0.8, 0.9), [0.6, 0.7, 0.4, 0.3]);
+        // Non-finite delta falls back safely without NaN.
+        approx_bounds(move_bounds(initial, f64::NAN, 0.1), [0.2, 0.4, 0.4, 0.3]);
+    }
+
+    #[test]
+    fn resize_bounds_supports_all_eight_edges_and_preserves_opposite_anchor() {
+        let initial = [0.2, 0.2, 0.4, 0.4]; // right=0.6, bottom=0.6
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::North, 0.5, -0.1, 0.1, 0.1),
+            [0.2, 0.1, 0.4, 0.5],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::South, 0.5, 0.1, 0.1, 0.1),
+            [0.2, 0.2, 0.4, 0.5],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::West, -0.1, 0.5, 0.1, 0.1),
+            [0.1, 0.2, 0.5, 0.4],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::East, 0.1, 0.5, 0.1, 0.1),
+            [0.2, 0.2, 0.5, 0.4],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::NorthWest, -0.1, -0.1, 0.1, 0.1),
+            [0.1, 0.1, 0.5, 0.5],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::NorthEast, 0.1, -0.1, 0.1, 0.1),
+            [0.2, 0.1, 0.5, 0.5],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::SouthWest, -0.1, 0.1, 0.1, 0.1),
+            [0.1, 0.2, 0.5, 0.5],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::SouthEast, 0.1, 0.1, 0.1, 0.1),
+            [0.2, 0.2, 0.5, 0.5],
+        );
+    }
+
+    #[test]
+    fn resize_bounds_clamps_to_window_and_enforces_minimum_without_shifting_anchor() {
+        let initial = [0.2, 0.2, 0.4, 0.4]; // right=0.6, bottom=0.6
+        // Hitting [0.0, 1.0] boundaries does not shift the opposite anchor edge.
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::NorthWest, -0.8, -0.8, 0.1, 0.1),
+            [0.0, 0.0, 0.6, 0.6],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::SouthEast, 0.8, 0.8, 0.1, 0.1),
+            [0.2, 0.2, 0.8, 0.8],
+        );
+        // Shrinking past min_w/min_h stops at min size and never moves the opposite anchor edge.
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::West, 0.9, 0.0, 0.15, 0.1),
+            [0.45, 0.2, 0.15, 0.4],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::East, -0.9, 0.0, 0.15, 0.1),
+            [0.2, 0.2, 0.15, 0.4],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::North, 0.0, 0.9, 0.1, 0.12),
+            [0.2, 0.48, 0.4, 0.12],
+        );
+        approx_bounds(
+            resize_bounds(initial, ResizeEdge::South, 0.0, -0.9, 0.1, 0.12),
+            [0.2, 0.2, 0.4, 0.12],
+        );
+        // Zero/negative min sizes still enforce a positive floor.
+        let positive = resize_bounds(initial, ResizeEdge::SouthEast, -0.9, -0.9, 0.0, -0.5);
+        assert!(positive[2] > 0.0 && positive[3] > 0.0);
+        assert!((positive[0] - 0.2).abs() < 1e-9 && (positive[1] - 0.2).abs() < 1e-9);
     }
 }

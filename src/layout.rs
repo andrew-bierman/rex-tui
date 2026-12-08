@@ -73,6 +73,8 @@ fn shell_layout_sets_the_shell_and_theme_only_when_given() {
 pub struct Placement {
     pub block: String,
     pub rect: [f64; 4],
+    pub layer_id: Option<String>,
+    pub floating: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Divider {
@@ -87,12 +89,20 @@ impl Divider {
         format!("{}:{}", self.before, self.after)
     }
 }
-pub fn placements(window: &Window, drag: Option<(&str, f64)>) -> (Vec<Placement>, Vec<Divider>) {
+/// Compute normalized pane placements and dividers for `window`, optionally overriding one
+/// divider ratio (`drag`) and/or one floating layer's bounds (`layer_drag`) during a live drag.
+pub fn placements_with_layer(
+    window: &Window,
+    drag: Option<(&str, f64)>,
+    layer_drag: Option<(&str, [f64; 4])>,
+) -> (Vec<Placement>, Vec<Divider>) {
     if let Some(block) = &window.zoomed_block_id {
         return (
             vec![Placement {
                 block: block.clone(),
                 rect: [0., 0., 1., 1.],
+                layer_id: None,
+                floating: false,
             }],
             vec![],
         );
@@ -105,15 +115,29 @@ pub fn placements(window: &Window, drag: Option<(&str, f64)>) -> (Vec<Placement>
             continue;
         }
         if let Some(node) = &layer.layout {
-            let rect = layer
-                .bounds
-                .as_slice()
-                .try_into()
+            let floating = crate::layers::floating(layer);
+            let layer_id = layer.layer_id.as_deref();
+            let rect = layer_drag
+                .filter(|(id, _)| floating && Some(*id) == layer_id)
+                .map(|(_, bounds)| bounds)
+                .or_else(|| layer.bounds.as_slice().try_into().ok())
                 .unwrap_or([0., 0., 1., 1.]);
-            walk(node, rect, drag, &mut panes, &mut dividers);
+            walk(
+                node,
+                rect,
+                layer_id,
+                floating,
+                drag,
+                &mut panes,
+                &mut dividers,
+            );
         }
     }
     (panes, dividers)
+}
+
+pub fn placements(window: &Window, drag: Option<(&str, f64)>) -> (Vec<Placement>, Vec<Divider>) {
+    placements_with_layer(window, drag, None)
 }
 fn first(node: &ViewLayoutNode) -> Option<&str> {
     node.block_id
@@ -123,6 +147,8 @@ fn first(node: &ViewLayoutNode) -> Option<&str> {
 fn walk(
     node: &ViewLayoutNode,
     rect: [f64; 4],
+    layer_id: Option<&str>,
+    floating: bool,
     drag: Option<(&str, f64)>,
     panes: &mut Vec<Placement>,
     dividers: &mut Vec<Divider>,
@@ -131,6 +157,8 @@ fn walk(
         panes.push(Placement {
             block: block.clone(),
             rect,
+            layer_id: layer_id.map(str::to_owned),
+            floating,
         });
         return;
     }
@@ -170,8 +198,8 @@ fn walk(
             [x, y + h * ratio, w, h * (1. - ratio)],
         )
     };
-    walk(before, a, drag, panes, dividers);
-    walk(after, b, drag, panes, dividers);
+    walk(before, a, layer_id, floating, drag, panes, dividers);
+    walk(after, b, layer_id, floating, drag, panes, dividers);
 }
 
 /// Proposed resize requests that give each branch in a same-direction chain equal space.
@@ -269,6 +297,8 @@ fn beside(window: &Window, block: &str) -> Option<(Vec<Placement>, Vec<Divider>)
         walk(
             layer.layout.as_ref()?,
             [0., 0., 1., 1.],
+            layer.layer_id.as_deref(),
+            crate::layers::floating(layer),
             None,
             &mut panes,
             &mut dividers,
@@ -515,5 +545,46 @@ mod tests {
         // Stepping there and back leaves no rounding noise in the ratio.
         assert_eq!(resized(&at(0.3), "a", Side::Right).unwrap().ratio, 0.35);
         assert_eq!(resized(&at(0.35), "a", Side::Left).unwrap().ratio, 0.3);
+    }
+
+    #[test]
+    fn placements_with_layer_overrides_floating_bounds_and_marks_floating_panes() {
+        let window: Window = serde_json::from_value(json!({"layers":[
+            {"layer_id":"tiled","kind":"tiled","bounds":[0,0,1,1],"layout":{"block_id":"t"}},
+            {"layer_id":"float-1","kind":"floating","bounds":[0.1,0.1,0.4,0.4],
+             "layout":{"split":{"direction":"horizontal","ratio":0.5,
+                "before":{"block_id":"f1"},"after":{"block_id":"f2"}}}}
+        ]}))
+        .unwrap();
+
+        let approx_rect = |actual: [f64; 4], expected: [f64; 4]| {
+            for (a, e) in actual.iter().zip(expected.iter()) {
+                assert!(
+                    (a - e).abs() < 1e-9,
+                    "expected {expected:?}, got {actual:?}"
+                );
+            }
+        };
+
+        let (base, _) = placements_with_layer(&window, None, None);
+        assert_eq!(base.len(), 3);
+        assert_eq!(base[0].layer_id.as_deref(), Some("tiled"));
+        assert!(!base[0].floating);
+        approx_rect(base[0].rect, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(base[1].layer_id.as_deref(), Some("float-1"));
+        assert!(base[1].floating);
+        approx_rect(base[1].rect, [0.1, 0.1, 0.2, 0.4]);
+        approx_rect(base[2].rect, [0.3, 0.1, 0.2, 0.4]);
+
+        let (preview, _) =
+            placements_with_layer(&window, None, Some(("float-1", [0.2, 0.2, 0.6, 0.5])));
+        approx_rect(preview[0].rect, [0.0, 0.0, 1.0, 1.0]);
+        approx_rect(preview[1].rect, [0.2, 0.2, 0.3, 0.5]);
+        approx_rect(preview[2].rect, [0.5, 0.2, 0.3, 0.5]);
+
+        // Never override a tiled layer even if its layer_id is passed.
+        let (ignored, _) =
+            placements_with_layer(&window, None, Some(("tiled", [0.2, 0.2, 0.5, 0.5])));
+        approx_rect(ignored[0].rect, [0.0, 0.0, 1.0, 1.0]);
     }
 }
