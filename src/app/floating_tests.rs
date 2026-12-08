@@ -6,6 +6,7 @@ use super::*;
 use crate::app::{
     actions::{self, Remote},
     panel::{Entry, LayerAction, PaneAction},
+    workspace::LayerDragKind,
 };
 use rex_rune::layers;
 use serde_json::{Value, json};
@@ -1711,4 +1712,170 @@ fn a_pointer_hover_after_a_removal_runs_the_row_it_lit_not_the_removed_one() {
         sent[0].2["layer_id"], "gamma",
         "the hovered row ran; the removed beta was never retried"
     );
+}
+
+#[test]
+fn layer_drag_starts_and_commits_single_resize_layer_without_mutating_model() {
+    let (mut ws, rx) = tiled_and_floating("block:f");
+    assert!(ws.layer_drag.is_none());
+
+    let before_bounds = ws.hosts[0].model.views["s"].windows[0].layers[1]
+        .bounds
+        .clone();
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    let drag = ws.valid_layer_drag().expect("active move drag");
+    assert_eq!(drag.kind, LayerDragKind::Move);
+    assert_eq!(drag.target.layer, "floating");
+    assert_eq!(drag.target.block, "block:f");
+    assert_eq!(drag.initial, [0.15, 0.12, 0.7, 0.7]);
+    assert_eq!(drag.bounds, [0.15, 0.12, 0.7, 0.7]);
+
+    let updated = [0.25, 0.2, 0.7, 0.7];
+    ws.layer_drag.as_mut().unwrap().bounds = updated;
+    assert_eq!(
+        ws.hosts[0].model.views["s"].windows[0].layers[1].bounds, before_bounds,
+        "HostModel bounds must not mutate during drag"
+    );
+
+    ws.finish_layer_drag();
+    assert!(ws.layer_drag.is_none());
+    assert_eq!(
+        ws.hosts[0].model.views["s"].windows[0].layers[1].bounds, before_bounds,
+        "HostModel bounds must remain server-authoritative after commit"
+    );
+
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (method, session, payload) = &sent[0];
+    assert_eq!(method, "session.resize_layer");
+    assert_eq!(session, "s");
+    assert_eq!(keys(payload), ["bounds", "layer_id", "session_id"]);
+    assert_eq!(payload["session_id"], "s");
+    assert_eq!(payload["layer_id"], "floating");
+    assert_eq!(payload["bounds"], json!(updated));
+}
+
+#[test]
+fn layer_drag_supports_resize_kind_and_cancel_sends_nothing() {
+    let (mut ws, rx) = tiled_and_floating("block:f");
+    ws.start_layer_drag(
+        "block:f",
+        LayerDragKind::Resize(rune::WindowEdge::SouthEast),
+    );
+    let drag = ws.valid_layer_drag().expect("active resize drag");
+    assert_eq!(
+        drag.kind,
+        LayerDragKind::Resize(rune::WindowEdge::SouthEast)
+    );
+    ws.layer_drag.as_mut().unwrap().bounds = [0.15, 0.12, 0.5, 0.5];
+
+    ws.cancel_layer_drag();
+    assert!(ws.layer_drag.is_none());
+    assert!(ws.valid_layer_drag().is_none());
+    assert!(rx.try_iter().next().is_none());
+}
+
+#[test]
+fn layer_drag_refuses_pre_api13_disconnected_tiled_minimized_and_invalid_bounds() {
+    let (mut ws, rx) = floating_workspace(
+        12,
+        vec![tiled(&["block:a"]), layer("floating", None, &["block:f"])],
+        "block:f",
+    );
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    assert!(
+        ws.layer_drag.is_none(),
+        "API 12 host must not start layer drag"
+    );
+
+    let (mut ws, _rx) = tiled_and_floating("block:f");
+    ws.hosts[0].model.connected = false;
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    assert!(
+        ws.layer_drag.is_none(),
+        "disconnected host must not start layer drag"
+    );
+
+    let (mut ws, _rx) = tiled_and_floating("block:a");
+    ws.start_layer_drag("block:a", LayerDragKind::Move);
+    assert!(
+        ws.layer_drag.is_none(),
+        "tiled layer must not start layer drag"
+    );
+
+    let (mut ws, _rx) = floating_workspace(
+        13,
+        vec![
+            tiled(&["block:a"]),
+            layer("floating", Some("minimized"), &["block:f"]),
+        ],
+        "block:f",
+    );
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    assert!(
+        ws.layer_drag.is_none(),
+        "minimized layer must not start layer drag"
+    );
+
+    let (mut ws, _rx) = tiled_and_floating("block:f");
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[0].layers[1].bounds = vec![0.1, 0.2, 0.3];
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    assert!(ws.layer_drag.is_none(), "3-element bounds must be refused");
+
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[0].layers[1].bounds =
+        vec![0.1, f64::NAN, 0.5, 0.5];
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    assert!(ws.layer_drag.is_none(), "non-finite bounds must be refused");
+    assert!(rx.try_iter().next().is_none());
+}
+
+#[test]
+fn layer_drag_aborts_without_request_when_layer_becomes_stale_or_epoch_changes() {
+    // Epoch changed mid-drag.
+    let (mut ws, rx) = tiled_and_floating("block:f");
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    assert!(ws.valid_layer_drag().is_some());
+    ws.hosts[0].model.connection_epoch += 1;
+    assert!(ws.valid_layer_drag().is_none());
+    ws.finish_layer_drag();
+    assert!(ws.layer_drag.is_none());
+    assert!(rx.try_iter().next().is_none());
+
+    // Minimized mid-drag.
+    let (mut ws, rx) = tiled_and_floating("block:f");
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[0].layers[1].state =
+        Some("minimized".into());
+    assert!(ws.valid_layer_drag().is_none());
+    ws.finish_layer_drag();
+    assert!(ws.layer_drag.is_none());
+    assert!(rx.try_iter().next().is_none());
+
+    // Returned to tiles mid-drag.
+    let (mut ws, rx) = tiled_and_floating("block:f");
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[0].layers[1].kind = "tiled".into();
+    assert!(ws.valid_layer_drag().is_none());
+    ws.finish_layer_drag();
+    assert!(ws.layer_drag.is_none());
+    assert!(rx.try_iter().next().is_none());
+
+    // Layer closed / replaced by another layer id mid-drag (never retargets).
+    let (mut ws, rx) = tiled_and_floating("block:f");
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[0].layers[1].layer_id =
+        Some("other-layer".into());
+    assert!(ws.valid_layer_drag().is_none());
+    ws.finish_layer_drag();
+    assert!(ws.layer_drag.is_none());
+    assert!(rx.try_iter().next().is_none());
+
+    // API revision dropped below 13 mid-drag.
+    let (mut ws, rx) = tiled_and_floating("block:f");
+    ws.start_layer_drag("block:f", LayerDragKind::Move);
+    ws.hosts[0].model.protocol.api_revision = 12;
+    assert!(ws.valid_layer_drag().is_none());
+    ws.finish_layer_drag();
+    assert!(ws.layer_drag.is_none());
+    assert!(rx.try_iter().next().is_none());
 }

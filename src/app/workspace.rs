@@ -48,6 +48,22 @@ pub struct DividerDrag {
     pub ratio: f64,
 }
 
+#[cfg_attr(not(test), allow(dead_code))] // Wired by floating-layer drag UI (§3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerDragKind {
+    Move,
+    Resize(rune::WindowEdge),
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // Wired by floating-layer drag UI (§3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerDrag {
+    pub target: LayerTarget,
+    pub kind: LayerDragKind,
+    pub initial: [f64; 4],
+    pub bounds: [f64; 4],
+}
+
 pub struct Notice {
     pub id: u64,
     pub text: String,
@@ -74,6 +90,7 @@ pub struct Workspace {
     next_notice: u64,
     zoom_notice: Option<u64>,
     pub drag: Option<DividerDrag>,
+    pub layer_drag: Option<LayerDrag>,
     /// Keys whose press went to a terminal; only their releases follow.
     pub forwarded: HashSet<super::bindings::Identity>,
     pub bindings: super::bindings::State,
@@ -280,6 +297,7 @@ impl Workspace {
             next_notice: 0,
             zoom_notice: None,
             drag: None,
+            layer_drag: None,
             forwarded: HashSet::new(),
             bindings: Default::default(),
             local_keymap,
@@ -471,6 +489,7 @@ impl Workspace {
         // Menus and drags name hosts by position, which just shifted.
         self.panel = None;
         self.drag = None;
+        self.layer_drag = None;
         if self.active == index {
             self.active = 0;
         } else if self.active > index {
@@ -511,6 +530,7 @@ impl Workspace {
             self.forget_host(old);
             if self.active == index {
                 self.drag = None;
+                self.layer_drag = None;
             }
             self.update_visibility();
         }
@@ -692,6 +712,7 @@ impl Workspace {
         self.process_directory(index);
         if index == self.active && old_session != self.hosts[index].model.selected {
             self.drag = None;
+            self.layer_drag = None;
         }
         if changed_session && self.hosts[index].model.selected.is_some() {
             self.save();
@@ -1374,6 +1395,7 @@ impl Workspace {
         self.settings.hosts[host].collapsed = false;
         self.active = host;
         self.drag = None;
+        self.layer_drag = None;
         self.update_visibility();
         self.observe_navigation();
         self.save();
@@ -1647,6 +1669,7 @@ impl Workspace {
         self.settings.hosts[host].collapsed = false;
         self.active = host;
         self.drag = None;
+        self.layer_drag = None;
         self.update_visibility();
         self.save();
         self.update_title(tx);
