@@ -1,0 +1,69 @@
+# Releasing Rex TUI
+
+Use `andrew-bierman/rex-tui`, its default branch `master`, and the
+[`rex-tui release` workflow](../.github/workflows/tui-release.yml).
+[Rex Rune’s signed Linux release instructions](releases.md) apply to the
+desktop client.
+
+## Before tagging
+
+1. Merge the verified prerequisite PRs, including release assembly and the
+   native Linux package smoke tests. Branch rehearsals and tag runs use the
+   same assembly job. Publishing requires a push of the exact manifest tag
+   and verifies that tag exists in the fork.
+   For another tagged preview, choose a new TUI manifest version and align
+   `tui/Cargo.toml`, the `rex-tui` entry in `tui/Cargo.lock`, `tui/dist.toml`,
+   and `tui/PKGBUILD`. Use exactly `rex-tui-vX.Y.Z` for that version and start
+   the Arch `pkgrel` at 1. Same-version `-<pkgrel>` tags require support in
+   both the release workflow and the install check before use.
+2. Run `cargo test --locked --manifest-path tui/Cargo.toml`. Check the fork CI
+   and the [Arch package](../.github/workflows/tui-package.yml) and
+   [portable artifact](../.github/workflows/tui-portable.yml) jobs. Exercise
+   attach, input, resize, and exit with a private profile and disposable Rex.
+   Keep the running `rex.service` and the host’s Tailscale and network settings
+   untouched. Record the exact commit and results.
+3. Run a manual branch rehearsal from the fork’s **Actions → rex-tui release**
+   page by selecting **Run workflow** and selecting `master`. Record the
+   run URL and check that its full head SHA matches the merged candidate.
+   Require successful validation, packaging and assembly, with publishing
+   skipped. Assembly checks each producer’s inventory and any portable
+   checksum sidecars before writing the shared bundle. Download
+   `rex-tui-release-assets` into a clean directory and run
+   `sha256sum --check --strict SHA256SUMS` there. Confirm that `SHA256SUMS`
+   lists exactly the five portable archives and the Arch package derived
+   from `tui/PKGBUILD`. The directory should contain those six packages and
+   `SHA256SUMS`. Retain the six digests and original checksum file.
+   The release should carry the matching TUI and backend from the
+   same revision, and Linux portable archives must meet the glibc 2.35
+   baseline.
+
+## Tag, verify, and update the install guide
+
+1. The authorized operator tags the rehearsed default-branch commit and
+   pushes that tag to the fork. The tag workflow rebuilds the six packages
+   and publishes a GitHub prerelease with `SHA256SUMS`. Check the workflow’s
+   tag, commit, and conclusion before linking the release.
+2. Check that the release has Linux x86-64 and ARM64 tarballs, macOS Intel and
+   Apple Silicon tarballs, a Windows x64 ZIP, an Arch x86-64 package, and
+   `SHA256SUMS`. Download them into a clean scratch directory on disk and
+   run `sha256sum -c SHA256SUMS` from that directory. Confirm the six package
+   digests and the checksum file digest against the GitHub release metadata.
+   If verification fails, keep the existing install instructions and
+   resolve the failure before directing people to the candidate.
+3. Follow the [receipt capture steps](../tui/README.md#releases-and-upstream-sync)
+   for the published tag. Keep the original `SHA256SUMS` and the GitHub asset
+   digest snapshot in `tui/releases/`. Under [Install](../README.md#install) in
+   the root README, update the preview title, release-tag link, six install
+   command blocks, and checksum link for the same published tag. Run
+   `python3 scripts/check-tui-preview-install.py` after those updates and the
+   new receipts are in place. Merge the install-docs PR after its checks pass.
+   Keep older tags and receipts available.
+
+## macOS distribution
+
+The GitHub workflow verifies both macOS archives with the packaged CLI pair
+and a disposable Rex server. GitHub is the distribution channel for this
+preview. The macOS checks finish when both portable jobs pass and both
+archives match the published checksums. A future TestFlight release would
+require an App Store Connect app and a signed upload build. Document the owner
+steps once the app, uploaded build number, and tester group are available.
