@@ -118,6 +118,9 @@ rustPlatform.buildRustPackage {
   '';
 
   postInstall = ''
+    for file in Catppuccin-LICENSE README.md; do
+      install -Dm644 "resources/themes/$file" "$out/share/licenses/rex-rune/catppuccin/$file"
+    done
     install -Dm644 resources/dev.shuv.rex-rune.desktop \
       "$out/share/applications/dev.shuv.rex-rune.desktop"
     substituteInPlace "$out/share/applications/dev.shuv.rex-rune.desktop" \

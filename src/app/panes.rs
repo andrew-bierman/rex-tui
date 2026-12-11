@@ -566,7 +566,7 @@ fn pane_card(
             } else {
                 CursorLook::Hollow
             };
-            let colors = s.term_colors();
+            let colors = s.pane_term_colors(window, block);
             let look = GridLook {
                 cursor: Some(cursor),
                 cursor_force: s
@@ -829,11 +829,8 @@ fn pane_card(
             // The card draws a background of its own colour, edge included; any other sits
             // inside the card's border, never over it.
             let fill = t.body(&colors);
-            // Keep each inset distinct: the find bar and its apron share the grid's
-            // origin and available size, including a differently coloured body's border.
-            let (body, top, side, lead, foot) = if fill == card() {
-                (col().w_full().px(pad_x).pb(pad_y), pad_y, pad_x, 0., pad_y)
-            } else {
+            // The paint inset is independent of padding so a new frame cannot move the grid.
+            let background = (fill != card()).then(|| {
                 let (edge, radius) = if bleed {
                     (0., 0.)
                 } else {
@@ -842,45 +839,41 @@ fn pane_card(
                 // Under a header row the fill starts square, at the row; with none it has the
                 // card's top corners too and stays inside the top border.
                 let (above, crown) = if headed { (0., 0.) } else { (edge, radius) };
-                (
-                    col()
-                        .self_stretch()
-                        .mx(edge)
-                        .mb(edge)
-                        .mt(above)
-                        .px((pad_x - edge).max(0.))
-                        .pb((pad_y - edge).max(0.))
-                        .corners([crown, crown, radius, radius])
-                        .continuous_corners()
-                        .fill(rgb(fill)),
-                    (pad_y - above).max(0.),
-                    edge + (pad_x - edge).max(0.),
-                    above,
-                    edge + (pad_y - edge).max(0.),
-                )
-            };
+                el().key("terminal-background")
+                    .pin(Some(edge), Some(above), Some(edge), Some(edge))
+                    .corners([crown, crown, radius, radius])
+                    .continuous_corners()
+                    .fill(rgb(fill))
+                    .inert()
+                    .transition(no_presence())
+                    .instant_changes()
+            });
             let c = c.child(
-                body.grow(1.)
+                col()
+                    .w_full()
+                    .grow(1.)
                     .min_h(0.)
-                    .pt(top)
+                    .px(pad_x)
+                    .py(pad_y)
                     .instant_changes()
                     .motion(STILL)
+                    .children(background)
                     .child(grid),
             );
             // The find bar is the card's, not the grid's: it is chrome over a corner of the
             // terminal, and springs when it changes corner.
             match &t.search {
                 Some(edit) => {
-                    let above = if headed { CARD_HEADER + clear } else { 0. } + lead + top;
+                    let above = if headed { CARD_HEADER + clear } else { 0. } + pad_y;
                     let pane = find::Pane {
                         size: (
-                            (rect[2] - 2. * side).max(0.),
-                            (rect[3] - above - foot).max(0.),
+                            (rect[2] - 2. * pad_x).max(0.),
+                            (rect[3] - above - pad_y).max(0.),
                         ),
                         cell: m.cell,
                         lowered: find::lowered(s, window, block, t),
                     };
-                    c.child(find::apron(block, t, pane, (side, above), fill))
+                    c.child(find::apron(block, t, pane, (pad_x, above), fill))
                         .child(find::bar(
                             s,
                             block,
@@ -888,7 +881,7 @@ fn pane_card(
                             edit,
                             t,
                             pane,
-                            (side, above, foot),
+                            (pad_x, above, pad_y),
                         ))
                 }
                 None => c,

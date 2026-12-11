@@ -1476,10 +1476,14 @@ async fn a_failed_prefetch_is_retried_after_a_backoff() {
     server.await.unwrap();
 }
 
+type ThemeReplyGates = Arc<Mutex<HashMap<&'static str, tokio::sync::oneshot::Receiver<()>>>>;
+
 /// A scripted control server for theme declarations: it answers every request, records each
 /// one as (method, payload), sends the events the test pushes, and takes the client back
 /// after a reconnect. Data sockets are accepted and dropped.
 struct ThemeServer {
+    gates: ThemeReplyGates,
+    view: Arc<Mutex<Value>>,
     endpoint: String,
     events: tokio::sync::mpsc::UnboundedSender<Value>,
     requests: tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
@@ -1499,8 +1503,12 @@ impl ThemeServer {
         let view = json!({"session_id":SESSION,"label":"snapshot","revision":1,
             "windows":[{"window_id":"w","layers":[{"kind":"tiled",
                 "layout":{"block_id":blocks[0]["block_id"]},"blocks":blocks}]}]});
+        let view = Arc::new(Mutex::new(view));
+        let served_view = view.clone();
         let (events, mut pushed) = tokio::sync::mpsc::unbounded_channel::<Value>();
         let (record, requests) = tokio::sync::mpsc::unbounded_channel();
+        let gates = ThemeReplyGates::default();
+        let reply_gates = gates.clone();
         tokio::spawn(async move {
             let mut seq = 1;
             loop {
@@ -1542,10 +1550,16 @@ impl ThemeServer {
                     seq += 1;
                     let method = request["method"].as_str().unwrap_or_default().to_owned();
                     let _ = record.send((method.clone(), request["payload"].clone()));
+                    let gate = reply_gates.lock().unwrap().remove(method.as_str());
+                    if let Some(gate) = gate
+                        && gate.await.is_err()
+                    {
+                        break;
+                    }
                     let payload = match method.as_str() {
                         "session.bootstrap" => {
                             let mut boot = serde_json::to_value(boot()).unwrap();
-                            boot["selected_session"]["view"] = view.clone();
+                            boot["selected_session"]["view"] = served_view.lock().unwrap().clone();
                             boot
                         }
                         "session.attach_all" => {
@@ -1555,7 +1569,11 @@ impl ThemeServer {
                         "session.create" => json!({"session_id":OTHER}),
                         "session.attach" => json!({"client_id":"client:test",
                             "view":{"session_id":OTHER,"revision":1}}),
+                        "session.view" => served_view.lock().unwrap().clone(),
                         "data.connect" => json!({"ticket":"AAAAAAAAAAAAAAAAAAAAAA"}),
+                        "com.superlogical.terminal.process" => {
+                            json!({"child":{"name":"zsh","cwd":"/srv/app"}})
+                        }
                         "com.superlogical.terminal.set_theme" if theme_error.is_some() => {
                             send(
                                 &mut ws,
@@ -1572,15 +1590,36 @@ impl ThemeServer {
             }
         });
         Self {
+            view,
             endpoint,
             events,
             requests,
+            gates,
         }
+    }
+
+    fn hold_reply(&self, method: &'static str) -> tokio::sync::oneshot::Sender<()> {
+        let (release, gate) = tokio::sync::oneshot::channel();
+        assert!(self.gates.lock().unwrap().insert(method, gate).is_none());
+        release
     }
 
     fn owner(&self, block: &str, owner: Option<&str>) {
         self.events
             .send(json!({"type":"block_owner_changed","payload":{"block_id":block,"owner":owner}}))
+            .unwrap();
+    }
+
+    fn attach_block(&self, block: &str) {
+        let mut view = self.view.lock().unwrap();
+        let revision = view["revision"].as_u64().unwrap() + 1;
+        view["revision"] = json!(revision);
+        view["windows"][0]["layers"][0]["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"block_id":block,"creator_name":activity::TERMINAL}));
+        self.events
+            .send(json!({"type":"session_view_changed","payload":{"revision":revision}}))
             .unwrap();
     }
 
@@ -1594,14 +1633,15 @@ impl ThemeServer {
                     .await
                     .unwrap_or_else(|_| panic!("no {method}"))
                     .unwrap();
+            if name == method {
+                return (themes, payload);
+            }
             if name == "com.superlogical.terminal.set_theme" {
                 assert_eq!(payload["session_id"], SESSION);
                 themes.push((
                     payload["block_id"].as_str().unwrap().to_owned(),
                     payload["args"].clone(),
                 ));
-            } else if name == method {
-                return (themes, payload);
             }
         }
     }
@@ -1665,20 +1705,20 @@ async fn themes_go_only_to_blocks_this_client_may_theme_once_each() {
         true,
         Some(first.clone()),
     );
-    let first = serde_json::to_value(&first).unwrap();
+    let first_json = serde_json::to_value(&first).unwrap();
     let (themes, _) = server
         .themes_until("com.superlogical.terminal.program_status")
         .await;
     assert_eq!(
         sorted(themes),
-        declared(&["block:a", "block:b"], &first),
+        declared(&["block:a", "block:b"], &first_json),
         "unowned and owned blocks, not another client's"
     );
 
     server.owner("block:c", Some("client:test"));
     assert_eq!(
         server.themes_after_events().await,
-        declared(&["block:c"], &first),
+        declared(&["block:c"], &first_json),
         "taking a block declares to it, with no resize"
     );
     server.owner("block:a", Some("client:other"));
@@ -1719,6 +1759,15 @@ async fn themes_go_only_to_blocks_this_client_may_theme_once_each() {
         "new blocks start with the declared theme"
     );
 
+    assert_eq!(
+        sorted(themes_after_command(&mut server, &host, HostCommand::Theme(Some(first))).await),
+        declared(&["block:a", "block:c"], &first_json),
+        "revisiting the initial appearance updates each eligible pane"
+    );
+    assert_eq!(
+        sorted(themes_after_command(&mut server, &host, HostCommand::Theme(Some(second))).await),
+        declared(&["block:a", "block:c"], &second_json)
+    );
     let empty = json!({});
     let themes = themes_after_command(
         &mut server,
@@ -1743,6 +1792,37 @@ async fn themes_go_only_to_blocks_this_client_may_theme_once_each() {
         "under Follow server a block taken back is reset once, not left in the old theme"
     );
     drop(host);
+}
+
+#[tokio::test]
+async fn a_later_pane_receives_the_latest_theme() {
+    let mut server = ThemeServer::start(&[("block:a", None)], None).await;
+    let initial = SetTheme::new().background("#eeeeee");
+    let host = HostConnection::spawn(
+        server.endpoint.clone(),
+        None,
+        None,
+        None,
+        true,
+        Some(initial),
+    );
+    server
+        .themes_until("com.superlogical.terminal.program_status")
+        .await;
+    let current = SetTheme::new().background("#111111");
+    let args = json!(current);
+    assert_eq!(
+        themes_after_command(&mut server, &host, HostCommand::Theme(Some(current))).await,
+        declared(&["block:a"], &args)
+    );
+    server.attach_block("block:d");
+    // Push the sentinel after the view reply's sequence number, so it is newer than the view.
+    let (pending, _) = server.themes_until("session.view").await;
+    assert!(pending.is_empty());
+    assert_eq!(
+        server.themes_after_events().await,
+        declared(&["block:d"], &args)
+    );
 }
 
 #[tokio::test]
@@ -1898,6 +1978,220 @@ async fn themes_are_declared_again_after_reconnect_with_the_latest_choice() {
         declared(&["block:a"], &serde_json::to_value(&second).unwrap())
     );
     drop(host);
+}
+
+#[tokio::test]
+async fn bootstrap_theme_is_current_in_startup_creation() {
+    let mut server = ThemeServer::start(&[("block:a", None)], None).await;
+    let release = server.hold_reply("session.bootstrap");
+    let host = HostConnection::spawn(
+        server.endpoint.clone(),
+        None,
+        Some(("created".into(), Some("zsh".into()))),
+        None,
+        true,
+        Some(SetTheme::new().background("#111111")),
+    );
+    server.themes_until("session.bootstrap").await;
+    host.commands
+        .send(HostCommand::Theme(Some(
+            SetTheme::new().background("#222222"),
+        )))
+        .unwrap();
+    let latest = SetTheme::new().background("#333333");
+    host.commands
+        .send(HostCommand::Theme(Some(latest.clone())))
+        .unwrap();
+    release.send(()).unwrap();
+
+    let (themes, created) = server.themes_until("session.create").await;
+    assert!(themes.is_empty());
+    assert_eq!(
+        created["initial_windows"][0]["layout"]["block"]["options"],
+        json!({"theme":latest,"shell":"zsh"})
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_theme_coalesces_without_reordering_other_commands() {
+    let mut server = ThemeServer::start(&[("block:a", None)], None).await;
+    let initial = SetTheme::new().background("#111111");
+    let host = HostConnection::spawn(
+        server.endpoint.clone(),
+        None,
+        None,
+        None,
+        true,
+        Some(initial.clone()),
+    );
+    let (themes, _) = server
+        .themes_until("com.superlogical.terminal.program_status")
+        .await;
+    assert_eq!(themes, declared(&["block:a"], &json!(initial)));
+
+    let release = server.hold_reply("session.bootstrap");
+    host.commands.send(HostCommand::Reconnect).unwrap();
+    host.commands.send(HostCommand::Reconnect).unwrap();
+    server.themes_until("session.bootstrap").await;
+    for (number, color) in [(1, "#222222"), (2, "#333333")] {
+        host.commands
+            .send(HostCommand::Theme(Some(SetTheme::new().background(color))))
+            .unwrap();
+        host.commands
+            .send(HostCommand::Request {
+                method: "test.ordered".into(),
+                payload: json!({"number":number}),
+            })
+            .unwrap();
+    }
+    release.send(()).unwrap();
+
+    let (themes, first) = server.themes_until("test.ordered").await;
+    let (more, second) = server.themes_until("test.ordered").await;
+    assert_eq!(
+        themes,
+        declared(&["block:a"], &json!({"background":"#333333"}))
+    );
+    assert!(more.is_empty());
+    assert_eq!(
+        [first["number"].as_u64(), second["number"].as_u64()],
+        [Some(1), Some(2)]
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_theme_keeps_failed_setup_commands_in_the_disconnect_path() {
+    let mut server = ThemeServer::start(&[("block:a", None)], None).await;
+    let release = server.hold_reply("session.bootstrap");
+    let fail_creation = server.hold_reply("session.create");
+    let host = HostConnection::spawn(
+        server.endpoint.clone(),
+        None,
+        Some(("created".into(), None)),
+        None,
+        true,
+        None,
+    );
+    server.themes_until("session.bootstrap").await;
+    host.commands
+        .send(HostCommand::Terminal {
+            session: SESSION.into(),
+            block: "block:a".into(),
+            command: Command::Paste("queued input".into()),
+        })
+        .unwrap();
+    let (reply, ticket) = tokio::sync::oneshot::channel();
+    host.commands
+        .send(HostCommand::Ticket {
+            session: SESSION.into(),
+            block: "block:a".into(),
+            reply,
+        })
+        .unwrap();
+    release.send(()).unwrap();
+    server.themes_until("session.create").await;
+    drop(fail_creation);
+
+    let result = tokio::time::timeout(Duration::from_secs(2), ticket)
+        .await
+        .expect("ticket was answered")
+        .unwrap();
+    assert!(matches!(result, Err(reason) if reason == "Host is reconnecting"));
+    assert!(
+        host.model
+            .lock()
+            .unwrap()
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("not sent while disconnected"))
+    );
+}
+
+#[tokio::test]
+async fn follow_server_resets_a_late_acknowledgment_on_reconnect() {
+    let mut server = ThemeServer::start(&[("block:a", None)], None).await;
+    let release = server.hold_reply("com.superlogical.terminal.set_theme");
+    let theme = SetTheme::new().background("#111111");
+    let host = HostConnection::spawn(
+        server.endpoint.clone(),
+        None,
+        None,
+        None,
+        true,
+        Some(theme.clone()),
+    );
+    let (_, call) = server
+        .themes_until("com.superlogical.terminal.set_theme")
+        .await;
+    assert_eq!(call["args"], json!(theme));
+    assert!(!host.model.lock().unwrap().theme_declared);
+    host.commands.send(HostCommand::Reconnect).unwrap();
+    host.commands.send(HostCommand::Theme(None)).unwrap();
+    host.commands.send(HostCommand::Reconnect).unwrap();
+    release.send(()).unwrap();
+
+    server.themes_until("session.bootstrap").await;
+    let (themes, _) = server
+        .themes_until("com.superlogical.terminal.program_status")
+        .await;
+    assert_eq!(themes, declared(&["block:a"], &json!({})));
+    assert_eq!(
+        themes_after_command(&mut server, &host, HostCommand::Theme(None)).await,
+        []
+    );
+}
+
+#[tokio::test]
+async fn tabs_splits_and_floating_terminals_use_the_host_theme() {
+    let mut server = ThemeServer::start(&[("block:a", None)], None).await;
+    let host = HostConnection::spawn(server.endpoint.clone(), None, None, None, true, None);
+    server
+        .themes_until("com.superlogical.terminal.program_status")
+        .await;
+    let earlier = SetTheme::new().background("#111111");
+    for (method, inherit_cwd, background) in [
+        ("session.new_window", false, "#222222"),
+        ("session.new_split", true, "#dddddd"),
+        ("session.new_layer", true, "#222222"),
+    ] {
+        let current = SetTheme::new().background(background);
+        host.commands
+            .send(HostCommand::Theme(Some(current.clone())))
+            .unwrap();
+        let payload = json!({"session_id":SESSION,
+            "layout": crate::layout::shell_layout(Some("zsh"), Some(&earlier))});
+        let command = if inherit_cwd {
+            HostCommand::NewTerminal {
+                method: method.into(),
+                payload,
+                cwd_from: "block:a".into(),
+            }
+        } else {
+            HostCommand::Request {
+                method: method.into(),
+                payload,
+            }
+        };
+        host.commands.send(command).unwrap();
+        let (themes, created) = server.themes_until(method).await;
+        let mut options = json!({"shell":"zsh","theme":current});
+        if inherit_cwd {
+            options["cwd"] = json!("/srv/app");
+        }
+        assert_eq!(created["layout"]["block"]["options"], options);
+        assert_eq!(themes, declared(&["block:a"], &json!(current)));
+    }
+    host.commands.send(HostCommand::Theme(None)).unwrap();
+    host.commands
+        .send(HostCommand::Request {
+            method: "session.new_window".into(),
+            payload: json!({"session_id":SESSION,
+            "layout": crate::layout::shell_layout(None, Some(&earlier))}),
+        })
+        .unwrap();
+    let (themes, created) = server.themes_until("session.new_window").await;
+    assert_eq!(themes, declared(&["block:a"], &json!({})));
+    assert_eq!(created["layout"]["block"].get("options"), None);
 }
 
 #[tokio::test]

@@ -123,6 +123,10 @@ def main():
 
     shutil.copy2(BINARY, contents / "MacOS/rex-rune")
     make_icon(contents / "Resources/rex-rune.icns")
+    theme_licenses = contents / "Resources/licenses/catppuccin"
+    theme_licenses.mkdir(parents=True)
+    for filename in ("Catppuccin-LICENSE", "README.md"):
+        shutil.copy2(ROOT / "resources/themes" / filename, theme_licenses / filename)
 
     name = version()
     with (contents / "Info.plist").open("wb") as file:

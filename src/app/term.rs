@@ -1248,6 +1248,7 @@ pub struct GridLook {
 pub struct TermColors {
     /// The declared theme's background, else the card.
     pub background: u32,
+    stream_background: bool,
     pub selection_bg: u32,
     pub selection_fg: Option<u32>,
     /// Where the selection's two colours come from, and its corners.
@@ -1269,6 +1270,7 @@ impl TermColors {
         let theme = theme.cloned().unwrap_or_default();
         Self {
             background: theme.background.unwrap_or(palette.card),
+            stream_background: false,
             selection_bg: theme
                 .selection_background
                 .unwrap_or(palette.terminal_selection),
@@ -1286,13 +1288,17 @@ impl TermColors {
         self
     }
 
-    /// What the server's default background `frame_bg` draws as: `background` when both are
-    /// equally dark or light (Rex's built-in black, or another owner's theme), so a single
-    /// pane reads as one surface with the chrome; otherwise the server's own, so the default
-    /// text drawn for it stays readable. Only that exact colour is replaced, so explicit
-    /// backgrounds and inverse video's block keep theirs.
+    /// Use the stream's background once a frame is available.
+    pub(super) fn with_stream_background(mut self, card: u32) -> Self {
+        self.background = card;
+        self.stream_background = true;
+        self
+    }
+
+    /// An appearance override draws the streamed background. Inherited themes keep the
+    /// chrome blend when the local and streamed backgrounds are both light or both dark.
     pub fn body(&self, frame_bg: u32) -> u32 {
-        if is_light(frame_bg) == is_light(self.background) {
+        if !self.stream_background && is_light(frame_bg) == is_light(self.background) {
             self.background
         } else {
             frame_bg

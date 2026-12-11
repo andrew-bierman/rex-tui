@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use rexrs::api::{BlockMethod, session, terminal::SetTheme};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -566,8 +566,8 @@ pub enum HostCommand {
     /// Stop a download at any point; its partial file is deleted.
     DownloadCancel(u64),
     Reconnect,
-    /// The terminal theme to declare from now on, also while disconnected; none declares
-    /// nothing (Follow server).
+    /// The terminal theme to declare from now on, also while disconnected. None follows
+    /// the server, resetting the host's declarations if it has any.
     Theme(Option<SetTheme>),
     Shutdown,
     Ticket {
@@ -1194,9 +1194,9 @@ async fn query_activity(control: &mut Client, shared: &Shared, state: &mut Contr
 
 /// Declare `theme` to each streamed block Rex would apply it to at once: blocks this client
 /// owns or nobody owns. A block another client owns is left alone; Rex would hold the theme
-/// until this client takes it, and taking it brings the block here again. Under Follow server
-/// (`theme` none), a block this connection declared to gets one empty theme, Rex's own
-/// colours, so the last declaration doesn't stay behind. Repeats are skipped.
+/// until this client takes it, and taking it brings the block here again. Under Follow server,
+/// a host with a prior declaration gets an empty theme for each eligible
+/// block. Rex can keep declarations across connections, including themes set by creation.
 async fn declare_themes(
     control: &mut Client,
     shared: &Shared,
@@ -1209,18 +1209,16 @@ async fn declare_themes(
         if m.themes_unsupported || !m.connected {
             return;
         }
+        let reset = SetTheme::new();
+        let Some(wanted) = theme.or(m.theme_declared.then_some(&reset)) else {
+            return;
+        };
         workers
             .iter()
-            .filter_map(|(block, worker)| {
-                let last = state.themed.get(block);
-                let wanted = match theme {
-                    Some(theme) => theme.clone(),
-                    None if last.is_some_and(|t| *t != SetTheme::new()) => SetTheme::new(),
-                    None => return None,
-                };
-                (last != Some(&wanted) && m.themable(&worker.session, block))
-                    .then(|| (worker.session.clone(), block.clone(), wanted))
+            .filter(|(block, worker)| {
+                state.themed.get(*block) != Some(wanted) && m.themable(&worker.session, block)
             })
+            .map(|(block, worker)| (worker.session.clone(), block.clone(), wanted.clone()))
             .collect()
     };
     for (session, block, wanted) in due {
@@ -1463,6 +1461,31 @@ struct Startup {
     theme: Option<SetTheme>,
 }
 
+/// During setup the newest desired theme precedes the first wire use. Other commands
+/// keep their FIFO order and go through the normal connected or disconnected handlers.
+fn take_setup_theme(
+    commands: &flume::Receiver<HostCommand>,
+    deferred: &mut VecDeque<HostCommand>,
+    theme: &mut Option<SetTheme>,
+) {
+    for command in commands.drain() {
+        match command {
+            HostCommand::Theme(new) => *theme = new,
+            command => deferred.push_back(command),
+        }
+    }
+}
+
+async fn next_host_command(
+    commands: &flume::Receiver<HostCommand>,
+    deferred: &mut VecDeque<HostCommand>,
+) -> Result<HostCommand, flume::RecvError> {
+    match deferred.pop_front() {
+        Some(command) => Ok(command),
+        None => commands.recv_async().await,
+    }
+}
+
 async fn run_host(
     configured: String,
     startup: Startup,
@@ -1480,6 +1503,7 @@ async fn run_host(
     let mut token: Option<String> = None;
     let mut workers = HashMap::<String, PaneWorker>::new();
     let mut retry = 0;
+    let mut deferred = VecDeque::new();
     let mut prefetch = prefetch::Prefetch::default();
     let mut keymap: Option<Box<keymap::Declaration>> = None;
     let mut server_reads = server_info::Reader::default();
@@ -1563,6 +1587,7 @@ async fn run_host(
             apply_bootstrap(shared, &mut state, reply, started);
             if let Some((label, shell)) = create.take() {
                 // Take before calling: an uncertain response must never create twice.
+                take_setup_theme(&commands, &mut deferred, &mut theme);
                 let layout = crate::layout::shell_layout(shell.as_deref(), new_block_theme(shared, theme.as_ref()));
                 let created = request(&mut control, "session.create", json!({"label":label,"initial_windows":[{"layout":layout}]})).await?;
                 preferred = created["session_id"].as_str().map(str::to_owned);
@@ -1603,6 +1628,7 @@ async fn run_host(
                 if let Some((cols, rows, w, h)) = worker.size { resize(&mut control, &worker.session, block, cols, rows, w, h).await?; }
             }
             reconcile(&endpoint, shared, &sender, &mut workers);
+            take_setup_theme(&commands, &mut deferred, &mut theme);
             declare_themes(&mut control, shared, &mut state, &workers, theme.as_ref()).await;
             query_activity(&mut control, shared, &mut state).await;
             // Restore terminal sizes and state before a best-effort keymap can wait.
@@ -1719,7 +1745,7 @@ async fn run_host(
                         query_activity(&mut control, shared, &mut state).await;
                     }
                     error = crate::ssh::closed(&mut tunnel) => return Err(error),
-                    command = commands.recv_async() => {
+                    command = next_host_command(&commands, &mut deferred) => {
                         busy_since = Some(Instant::now());
                         let Ok(command) = command else { control.close().await?; return Ok(true); };
                         if matches!(command, HostCommand::Shutdown) { control.close().await?; return Ok(true); }
@@ -1835,7 +1861,7 @@ async fn run_host(
         loop {
             tokio::select! {
                 _ = &mut delay => break,
-                command = commands.recv_async() => match command {
+                command = next_host_command(&commands, &mut deferred) => match command {
                     Ok(HostCommand::Shutdown) | Err(_) => return Ok(()),
                     Ok(HostCommand::Reconnect) => break,
                     Ok(HostCommand::Select(id)) => preferred = Some(id),
@@ -1863,7 +1889,7 @@ async fn run_host(
             }
         }
         // Discard input already queued before a failure; never replay it after reconnect.
-        while let Ok(command) = commands.try_recv() {
+        while let Some(command) = deferred.pop_front().or_else(|| commands.try_recv().ok()) {
             match command {
                 HostCommand::Shutdown => return Ok(()),
                 HostCommand::Select(id) => preferred = Some(id),
@@ -2202,8 +2228,18 @@ async fn handle_command(
             }
         }
         HostCommand::Balance(edits) => balance_splits(&edits, control, shared, state).await?,
-        HostCommand::Request { method, payload } => {
+        HostCommand::Request {
+            method,
+            mut payload,
+        } => {
             let session_id = payload["session_id"].as_str().map(str::to_owned);
+            if matches!(
+                method.as_str(),
+                "session.new_window" | "session.new_split" | "session.new_layer"
+            ) && let Some(layout) = payload.get_mut("layout")
+            {
+                apply_creation_theme(layout, shared, theme.as_ref());
+            }
             request(control, &method, payload).await?;
             // Reordering does not open the moved session. The server's session_moved
             // event refreshes the inventory, while a session view would open its row.
@@ -2225,6 +2261,9 @@ async fn handle_command(
                 .to_owned();
             if let Some(dir) = shell_dir_of(control, &session, &cwd_from).await {
                 crate::layout::with_cwd(&mut payload["layout"], &dir);
+            }
+            if let Some(layout) = payload.get_mut("layout") {
+                apply_creation_theme(layout, shared, theme.as_ref());
             }
             // Creation is sent once. A failure follows the ordinary request path; never replay.
             request(control, &method, payload).await?;
@@ -2430,6 +2469,29 @@ fn new_block_theme<'a>(shared: &Shared, theme: Option<&'a SetTheme>) -> Option<&
     let theme = theme.filter(|_| !m.themes_unsupported);
     m.theme_declared |= theme.is_some();
     theme
+}
+
+/// Apply the host's current theme to an already-built shell layout. Preserve the
+/// shell, inherited directory and other options from the captured creation request.
+fn apply_creation_theme(layout: &mut Value, shared: &Shared, theme: Option<&SetTheme>) {
+    let Some(block) = layout.get_mut("block").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if block.get("flavor").and_then(Value::as_str) != Some("com.superlogical.terminal.shell")
+        || block
+            .get("options")
+            .is_some_and(|v| !v.is_null() && !v.is_object())
+    {
+        return;
+    }
+    if let Some(theme) = new_block_theme(shared, theme) {
+        block.entry("options").or_insert(Value::Null)["theme"] = json!(theme);
+    } else if let Some(options) = block.get_mut("options").and_then(Value::as_object_mut)
+        && options.remove("theme").is_some()
+        && options.is_empty()
+    {
+        block.remove("options");
+    }
 }
 
 async fn resize(

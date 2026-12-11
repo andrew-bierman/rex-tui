@@ -178,61 +178,50 @@ fn every_page_is_cards_with_a_rule_between_each_pair_of_rows_and_one_trailing_ed
 }
 
 #[test]
-fn a_picker_opens_over_settings_against_its_control_and_gives_focus_back() {
+fn the_theme_library_retains_settings_scroll_and_returns_focus() {
     for scale in [1., 1.3] {
         let mut rt = settings_at(SettingsSection::Terminal, scale, (1440., 1000.));
-        let scroll_before = rect(&rt, "settings-scroll:terminal");
+        rt.update(|_, tx| {
+            tx.scroll_center_in_instant("settings-scroll:terminal", "terminal-theme")
+        });
+        settle(&mut rt);
+        let control_before = rect(&rt, "terminal-theme");
         click(&mut rt, "terminal-theme");
         settle(&mut rt);
-        assert!(matches!(kind(&rt), Some(PanelKind::Themes)));
-        // Settings stays where it was under the list, and takes no input.
-        assert_eq!(rect(&rt, "settings-scroll:terminal"), scroll_before);
-        let dialog = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("dialog"))
-            .unwrap();
-        assert!(dialog.inert, "the page under the list is inert");
-        let (control, list) = (rect(&rt, "terminal-theme"), rect(&rt, "menu-surface"));
-        let gap = 4. * scale;
+        assert!(matches!(kind(&rt), Some(PanelKind::ThemeLibrary(_))));
+        assert_eq!(rect(&rt, "terminal-theme"), control_before);
+        let elements = rt.elements();
         assert!(
-            close(list[0] + list[2], control[0] + control[2]),
-            "at {scale}: trailing edges {list:?} {control:?}"
+            elements
+                .iter()
+                .any(|e| e.key.as_deref() == Some("dialog") && e.inert)
         );
-        let below = close(list[1], control[1] + control[3] + gap);
-        let above = close(list[1] + list[3], control[1] - gap);
+        assert!(focused(&rt).is_some_and(|path| path.contains("theme-library-search")));
+        press(&mut rt, Key::Text("zzz".into()));
+        assert_eq!(rt.state.panel.as_ref().unwrap().inputs[0].text, "zzz");
+        assert_eq!(rect(&rt, "terminal-theme"), control_before);
         assert!(
-            below || above,
-            "at {scale}: the list {list:?} abuts its control {control:?}"
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("No matching themes."))
         );
-        assert!(
-            list[1] >= 0. && list[1] + list[3] <= 1000.,
-            "at {scale}: the list is on screen"
-        );
-        // Its search field has the keyboard.
-        press(&mut rt, Key::Text("z".into()));
-        assert_eq!(rt.state.panel.as_ref().unwrap().inputs[0].text, "z");
         press(&mut rt, Key::Escape);
         settle(&mut rt);
         assert!(matches!(kind(&rt), Some(PanelKind::Settings)));
+        assert_eq!(rect(&rt, "terminal-theme"), control_before);
         assert!(
             focused(&rt).is_some_and(|path| path.ends_with("terminal-theme")),
-            "focus returns to the control, not {:?}",
+            "focus returned to {:?}",
             focused(&rt)
         );
-        // Return opens it again from the keyboard; a press outside goes back to Settings.
         press(&mut rt, Key::Enter);
         settle(&mut rt);
-        assert!(matches!(kind(&rt), Some(PanelKind::Themes)));
-        let dialog = rect(&rt, "dialog");
-        rt.pointer_down(dialog[0] + 40., dialog[1] + dialog[3] - 40.);
-        rt.pointer_up(dialog[0] + 40., dialog[1] + dialog[3] - 40.);
+        assert!(matches!(kind(&rt), Some(PanelKind::ThemeLibrary(_))));
+        // Stay clear of the native resize band at the left edge.
+        rt.pointer_down(24., 470.);
+        rt.pointer_up(24., 470.);
         settle(&mut rt);
-        assert!(
-            matches!(kind(&rt), Some(PanelKind::Settings)),
-            "a press outside the list returns to Settings instead of closing it"
-        );
-        std::fs::remove_file(&rt.state.settings_path).ok();
+        assert!(matches!(kind(&rt), Some(PanelKind::Settings)));
     }
 }
 
