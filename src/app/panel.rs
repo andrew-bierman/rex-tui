@@ -2,11 +2,11 @@
 use super::splits::SplitWay;
 use super::tabs::{TabAction, TabTarget};
 use super::theme::{MONITOR, SERVER};
-use super::workspace::{HostId, Workspace};
+use super::workspace::{HostId, ThemeSlot, Workspace};
 use rex_rune::{
     layers,
     settings::{ChromeTheme, TerminalThemeChoice},
-    terminal_theme::{ThemeInfo, ThemeSource, paired},
+    terminal_theme::{ThemeInfo, paired},
 };
 use rune::TextEdit;
 use serde_json::Value;
@@ -68,12 +68,11 @@ pub enum Intent {
     EditHost(usize),
     RemoveHost(usize),
     Retry,
-    /// The terminal theme picker, from Settings.
+    /// The compact terminal theme switcher, from Commands.
     ChooseTheme,
-    /// Declare this terminal theme from now on, then return to Settings.
-    Theme(TerminalThemeChoice),
+    ThemeLibrary(ThemeSlot),
     /// Commit the exact local palette the picker showed.
-    PreviewedTheme(ThemeInfo),
+    PreviewedTheme(ThemeSlot, ThemeInfo),
     /// The chrome palette picker, from Settings.
     ChooseChrome,
     /// Draw the chrome in this palette from now on, then return to Settings.
@@ -185,6 +184,7 @@ impl Intent {
                 | Intent::AddFallback
                 | Intent::ClientLabel
                 | Intent::ChooseTheme
+                | Intent::ThemeLibrary(_)
                 | Intent::ChooseChrome
                 | Intent::AddHost
                 | Intent::AddMachine(_)
@@ -418,7 +418,8 @@ pub enum PanelKind {
     Form(Form),
     Settings,
     /// The terminal themes, filtered by the search field.
-    Themes,
+    Themes(ThemeSlot),
+    ThemeLibrary(ThemeSlot),
     Fonts(super::font_picker::FontPick),
     /// The chrome palettes.
     Chromes,
@@ -542,7 +543,7 @@ impl Panel {
                 | PanelKind::Session
                 | PanelKind::Host(_)
                 | PanelKind::Window
-                | PanelKind::Themes
+                | PanelKind::Themes(_)
                 | PanelKind::Fonts(_)
                 | PanelKind::Chromes
                 | PanelKind::Choice(_)
@@ -767,8 +768,8 @@ impl Workspace {
     }
 
     /// Theme choices in catalogue order, filtered by their indexed names.
-    fn theme_entries(&self, lower: &str) -> Vec<Entry> {
-        let current = &self.settings.terminal_theme;
+    fn theme_entries(&self, slot: ThemeSlot, lower: &str) -> Vec<Entry> {
+        let current = slot.choice(&self.settings);
         self.theme_scan
             .catalog
             .entries()
@@ -781,15 +782,10 @@ impl Workspace {
                     TerminalThemeChoice::FollowChrome => paired(self.settings.chrome_theme).name,
                     _ => "",
                 };
-                let action = match row.source {
-                    ThemeSource::Custom | ThemeSource::Ghostty => {
-                        Intent::PreviewedTheme(row.clone())
-                    }
-                    _ => Intent::Theme(row.choice.clone()),
-                };
+                let action = Intent::PreviewedTheme(slot, row.clone());
                 let mut entry = Entry::new(&row.name, detail, row.source.label(), action);
                 entry.id = Some(String::from(row.choice.clone()).into());
-                entry.current = *current == row.choice;
+                entry.current = current == Some(&row.choice);
                 entry
             })
             .collect()
@@ -807,8 +803,8 @@ impl Workspace {
         if let PanelKind::Fonts(pick) = panel.kind {
             return self.font_entries(pick);
         }
-        if matches!(panel.kind, PanelKind::Themes) {
-            return self.theme_entries(&lower);
+        if let PanelKind::Themes(slot) = panel.kind {
+            return self.theme_entries(slot, &lower);
         }
         if matches!(panel.kind, PanelKind::Discover) {
             return self.discovery_entries(&lower);

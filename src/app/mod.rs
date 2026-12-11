@@ -59,6 +59,7 @@ mod term;
 mod terminal_page;
 mod theme;
 mod theme_catalog;
+mod themes_view;
 mod title_row;
 mod titles;
 mod toolbar;
@@ -205,6 +206,9 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let open = match &s.panel {
         Some(panel) if matches!(panel.kind, panel::PanelKind::Fonts(_)) => {
             Some(font_picker::popup(s, viewport))
+        }
+        Some(panel) if matches!(panel.kind, panel::PanelKind::ThemeLibrary(_)) => {
+            Some(themes_view::library(s, viewport))
         }
         Some(panel) if panel.is_list() => Some(popups::list_popup(s, viewport)),
         Some(panel) if matches!(panel.kind, panel::PanelKind::Downloads) => {

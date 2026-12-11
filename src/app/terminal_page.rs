@@ -4,7 +4,7 @@ use super::{
     panel::Intent,
     settings_kit::{
         ChipTone, button, card, disclosure, footnote, page, preview_well, row_frame, section,
-        select_row, setting, state_chip, stepper, value_popup,
+        select_row, setting, state_chip, stepper,
     },
     term::{
         self,
@@ -484,23 +484,7 @@ pub fn terminal(s: &Workspace) -> El {
                 ),
             ],
         ),
-        section(
-            "Colours",
-            [
-                card([setting(
-                    "Theme",
-                    "",
-                    value_popup(
-                        "terminal-theme",
-                        Workspace::theme_label(&s.settings.terminal_theme),
-                        Intent::ChooseTheme,
-                    ),
-                )]),
-                footnote(
-                    "Declared to Rex for panes this client owns or nobody owns. Follow server declares nothing until this client has declared a theme once; from then on it resets those panes to Rex's colours, once each per connection.",
-                ),
-            ],
-        ),
+        super::themes_view::settings(s),
         cursor(s, &inks),
         keyboard(s),
         selection(s, &inks),

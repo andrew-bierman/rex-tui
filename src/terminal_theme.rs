@@ -582,6 +582,12 @@ impl ThemeCatalog {
         self.bundled.iter().chain(&self.local)
     }
 
+    pub fn get(&self, index: usize) -> Option<&ThemeInfo> {
+        self.bundled
+            .get(index)
+            .or_else(|| self.local.get(index.checked_sub(self.bundled.len())?))
+    }
+
     pub fn replace_local(&mut self, local: Vec<ThemeInfo>) {
         self.local = local;
     }

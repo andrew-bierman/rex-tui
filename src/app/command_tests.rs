@@ -638,7 +638,7 @@ fn the_theme_pickers_open_from_commands_and_close_without_settings() {
     let mut tx = rune::Tx::default();
     choose(&mut ws, "view.terminal_theme");
     let panel = ws.panel.as_ref().expect("the theme list");
-    assert!(matches!(panel.kind, PanelKind::Themes));
+    assert!(matches!(panel.kind, PanelKind::Themes(_)));
     assert!(panel.back.is_none());
     let follow = ws
         .entries()
@@ -659,7 +659,10 @@ fn the_theme_pickers_open_from_commands_and_close_without_settings() {
 
     // The action opens the same list from a key.
     run(&mut ws, commands::CHOOSE_THEME);
-    assert!(matches!(ws.panel.as_ref().unwrap().kind, PanelKind::Themes));
+    assert!(matches!(
+        ws.panel.as_ref().unwrap().kind,
+        PanelKind::Themes(_)
+    ));
     std::fs::remove_file(&ws.settings_path).ok();
 }
 

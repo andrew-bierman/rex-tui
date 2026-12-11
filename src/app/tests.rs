@@ -80,6 +80,8 @@ mod tab_icon_tests;
 mod tab_tests;
 #[path = "terminal_settings_tests.rs"]
 mod terminal_settings_tests;
+#[path = "theme_library_tests.rs"]
+mod theme_library_tests;
 #[path = "title_row_tests.rs"]
 mod title_row_tests;
 #[path = "titles_tests.rs"]
@@ -2041,31 +2043,21 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
     click(&mut rt, "terminal-theme");
     assert!(matches!(
         rt.state.panel.as_ref().map(|p| &p.kind),
-        Some(PanelKind::Themes)
+        Some(PanelKind::ThemeLibrary(
+            super::workspace::ThemeSlot::Default
+        ))
     ));
-    let rows = |ws: &Workspace| {
-        ws.entries()
-            .into_iter()
-            .map(|e| (e.label, e.group, e.current))
-            .collect::<Vec<_>>()
-    };
-    let row = |label: &str, group: &str, current| (label.to_owned(), group.to_owned(), current);
-    assert_eq!(
-        rows(&rt.state),
-        [
-            row("Follow server", "Default", true),
-            row("Rex default colours", "Default", false),
-            row("Follow chrome", "Default", false),
-            row("Midnight", "Built-in", false),
-            row("Rosé Pine", "Built-in", false),
-            row("Rosé Pine Moon", "Built-in", false),
-            row("Gruvbox Dark", "Built-in", false),
-            row("Catppuccin Latte", "Built-in", false),
-            row("Catppuccin Mocha", "Built-in", false),
-            row("Paper", "Custom", false),
-            row("Rex Test Mocha", "Custom", false),
-        ]
-    );
+    let headings = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| {
+            (e.role == "heading" && e.path.contains("theme-library-rows"))
+                .then_some(e.text)
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    assert!(headings.iter().any(|group| group == "Default"));
+    assert!(headings.iter().any(|group| group == "Built-in"));
     press(&mut rt, Key::Escape);
     assert!(
         matches!(
@@ -2077,11 +2069,17 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
     assert!(hosts.iter().all(|h| h.is_empty()), "nothing was declared");
 
     click(&mut rt, "terminal-theme");
-    rt.update(|s, _| {
-        s.panel.as_mut().unwrap().inputs[0] = rune::TextEdit::new("test mocha");
-        s.query_changed();
-    });
-    assert_eq!(rows(&rt.state), [row("Rex Test Mocha", "Custom", false)]);
+    press(&mut rt, Key::Text("TeSt MoChA".into()));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Custom"))
+    );
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Paper"))
+    );
     let previewed = rt
         .state
         .theme_scan
@@ -2097,7 +2095,7 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
     .unwrap();
     press(&mut rt, Key::Enter);
     let panel = rt.state.panel.as_ref().unwrap();
-    assert!(matches!(panel.kind, PanelKind::Themes));
+    assert!(matches!(panel.kind, PanelKind::ThemeLibrary(_)));
     assert!(panel.error.as_deref().unwrap().contains("changed on disk"));
     assert!(hosts.iter().all(|h| h.is_empty()));
     assert!(rt.state.term_theme.is_none());
@@ -2139,7 +2137,7 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
         "a theme missing at launch declares nothing but stays chosen"
     );
 
-    rt.update(|s, tx| s.perform(Intent::Theme(TerminalThemeChoice::FollowServer), tx));
+    rt.update(|s, _| s.apply_theme(TerminalThemeChoice::FollowServer).unwrap());
     for host in &hosts {
         assert_eq!(declared(host), [None], "Follow server stops declaring");
     }
@@ -4165,7 +4163,7 @@ fn a_chrome_palette_applies_at_once_and_brings_its_terminal_theme_until_one_is_c
         );
     }
 
-    rt.update(|s, tx| s.perform(Intent::Theme(TerminalThemeChoice::FollowServer), tx));
+    rt.update(|s, _| s.apply_theme(TerminalThemeChoice::FollowServer).unwrap());
     assert!(rt.state.settings.terminal_theme_chosen);
     for host in &hosts {
         declared(host);

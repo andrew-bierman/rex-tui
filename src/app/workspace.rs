@@ -218,16 +218,16 @@ pub struct Workspace {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ThemeSlot {
+pub enum ThemeSlot {
     Default,
     Light,
     Dark,
 }
 
 impl ThemeSlot {
-    const ALL: [Self; 3] = [Self::Default, Self::Light, Self::Dark];
+    pub(super) const ALL: [Self; 3] = [Self::Default, Self::Light, Self::Dark];
 
-    fn choice(self, settings: &Settings) -> Option<&TerminalThemeChoice> {
+    pub(super) fn choice(self, settings: &Settings) -> Option<&TerminalThemeChoice> {
         match self {
             Self::Default => Some(&settings.terminal_theme),
             Self::Light => settings.light_theme.as_ref(),
@@ -1386,7 +1386,7 @@ impl Workspace {
             .with_stream_background(palette_of(self.settings.chrome_theme).card)
     }
 
-    fn active_theme_slot(&self) -> ThemeSlot {
+    pub(super) fn active_theme_slot(&self) -> ThemeSlot {
         match self.system_dark {
             Some(false) => ThemeSlot::Light,
             Some(true) => ThemeSlot::Dark,
@@ -1424,7 +1424,10 @@ impl Workspace {
         let previous = self.declared_theme();
         let mut validated = validated;
         let [default, light, dark] = ThemeSlot::ALL.map(|slot| {
-            if validated.as_ref().is_some_and(|(checked, _)| *checked == slot) {
+            if validated
+                .as_ref()
+                .is_some_and(|(checked, _)| *checked == slot)
+            {
                 self.theme_slot_states[slot as usize] = if slot.choice(&self.settings).is_some() {
                     ThemeSlotState::Available
                 } else {
@@ -1456,7 +1459,7 @@ impl Workspace {
         error
     }
 
-    /// Set the default choice from the existing Terminal settings picker.
+    #[cfg(test)]
     pub fn apply_theme(&mut self, choice: TerminalThemeChoice) -> anyhow::Result<()> {
         self.apply_theme_slot(ThemeSlot::Default, Some(choice))
     }
@@ -1476,7 +1479,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn save_theme_slot(
+    pub(super) fn save_theme_slot(
         &mut self,
         slot: ThemeSlot,
         choice: Option<TerminalThemeChoice>,
@@ -1635,8 +1638,7 @@ impl Workspace {
         if !action.opens_followup()
             && !matches!(
                 action,
-                Intent::Theme(_)
-                    | Intent::PreviewedTheme(_)
+                Intent::PreviewedTheme(..)
                     | Intent::Chrome(_)
                     | Intent::Choose(_)
                     | Intent::Shortcuts(_)
@@ -1683,13 +1685,8 @@ impl Workspace {
                 self.open_panel(PanelKind::Hosts(query), &title, &[])
             }
             Intent::RetryHost(host) => self.send(host, HostCommand::Reconnect),
-            Intent::ChooseTheme => {
-                self.scan_themes(false);
-                self.open_panel(PanelKind::Themes, "Terminal theme", &[("", "Filter themes…", "")]);
-                let current = self.entries().iter().position(|e| e.current);
-                self.select_row(current.unwrap_or(0));
-                self.panel.as_mut().unwrap().reveal = current.is_some();
-            }
+            Intent::ChooseTheme => self.open_compact_themes(tx),
+            Intent::ThemeLibrary(slot) => self.open_theme_library(slot, tx),
             Intent::ChooseChrome => {
                 self.open_panel(PanelKind::Chromes, "Theme", &[]);
                 if let Some(current) = self.entries().iter().position(|e| e.current) {
@@ -1704,32 +1701,7 @@ impl Workspace {
                     None => self.close_panel(tx),
                 }
             }
-            Intent::Theme(choice) => match self.apply_theme(choice) {
-                Ok(()) => match self.settings_back() {
-                    Some(back) => self.panel = Some(back),
-                    None => self.close_panel(tx),
-                },
-                Err(error) => self.notify(format!("{error:#}")),
-            },
-            Intent::PreviewedTheme(row) => {
-                match self.theme_dirs.recheck(&row, self.settings.chrome_theme) {
-                    Ok(theme) => {
-                        self.save_theme_slot(ThemeSlot::Default, Some(row.choice), theme);
-                        match self.settings_back() {
-                            Some(back) => self.panel = Some(back),
-                            None => self.close_panel(tx),
-                        }
-                    }
-                    Err(error) => {
-                        let message = error.to_string();
-                        if let Some(panel) = &mut self.panel {
-                            panel.error = Some(message.clone());
-                        }
-                        self.notify(message);
-                        self.scan_themes(true);
-                    }
-                }
-            }
+            Intent::PreviewedTheme(slot, row) => self.choose_theme(slot, row, tx),
             Intent::Fonts => self.open_fonts(super::font_picker::FontPurpose::Terminal),
             Intent::AddFallback => self.open_fonts(super::font_picker::FontPurpose::Fallback),
             Intent::Font(family) => self.pick_font(family, tx),
@@ -2261,7 +2233,7 @@ impl Workspace {
                     | PanelKind::StartSsh { .. }
                     | PanelKind::InstallSsh { .. }
                     | PanelKind::PairDevice(_)
-                    | PanelKind::Themes
+                    | PanelKind::ThemeLibrary(_)
                     | PanelKind::Fonts(_)
                     | PanelKind::Chromes
                     | PanelKind::Choice(_)

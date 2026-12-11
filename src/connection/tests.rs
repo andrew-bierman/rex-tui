@@ -1483,6 +1483,7 @@ type ThemeReplyGates = Arc<Mutex<HashMap<&'static str, tokio::sync::oneshot::Rec
 /// after a reconnect. Data sockets are accepted and dropped.
 struct ThemeServer {
     gates: ThemeReplyGates,
+    view: Arc<Mutex<Value>>,
     endpoint: String,
     events: tokio::sync::mpsc::UnboundedSender<Value>,
     requests: tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
@@ -1502,6 +1503,8 @@ impl ThemeServer {
         let view = json!({"session_id":SESSION,"label":"snapshot","revision":1,
             "windows":[{"window_id":"w","layers":[{"kind":"tiled",
                 "layout":{"block_id":blocks[0]["block_id"]},"blocks":blocks}]}]});
+        let view = Arc::new(Mutex::new(view));
+        let served_view = view.clone();
         let (events, mut pushed) = tokio::sync::mpsc::unbounded_channel::<Value>();
         let (record, requests) = tokio::sync::mpsc::unbounded_channel();
         let gates = ThemeReplyGates::default();
@@ -1556,7 +1559,7 @@ impl ThemeServer {
                     let payload = match method.as_str() {
                         "session.bootstrap" => {
                             let mut boot = serde_json::to_value(boot()).unwrap();
-                            boot["selected_session"]["view"] = view.clone();
+                            boot["selected_session"]["view"] = served_view.lock().unwrap().clone();
                             boot
                         }
                         "session.attach_all" => {
@@ -1566,7 +1569,7 @@ impl ThemeServer {
                         "session.create" => json!({"session_id":OTHER}),
                         "session.attach" => json!({"client_id":"client:test",
                             "view":{"session_id":OTHER,"revision":1}}),
-                        "session.view" => view.clone(),
+                        "session.view" => served_view.lock().unwrap().clone(),
                         "data.connect" => json!({"ticket":"AAAAAAAAAAAAAAAAAAAAAA"}),
                         "com.superlogical.terminal.process" => {
                             json!({"child":{"name":"zsh","cwd":"/srv/app"}})
@@ -1587,6 +1590,7 @@ impl ThemeServer {
             }
         });
         Self {
+            view,
             endpoint,
             events,
             requests,
@@ -1603,6 +1607,19 @@ impl ThemeServer {
     fn owner(&self, block: &str, owner: Option<&str>) {
         self.events
             .send(json!({"type":"block_owner_changed","payload":{"block_id":block,"owner":owner}}))
+            .unwrap();
+    }
+
+    fn attach_block(&self, block: &str) {
+        let mut view = self.view.lock().unwrap();
+        let revision = view["revision"].as_u64().unwrap() + 1;
+        view["revision"] = json!(revision);
+        view["windows"][0]["layers"][0]["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"block_id":block,"creator_name":activity::TERMINAL}));
+        self.events
+            .send(json!({"type":"session_view_changed","payload":{"revision":revision}}))
             .unwrap();
     }
 
@@ -1688,20 +1705,20 @@ async fn themes_go_only_to_blocks_this_client_may_theme_once_each() {
         true,
         Some(first.clone()),
     );
-    let first = serde_json::to_value(&first).unwrap();
+    let first_json = serde_json::to_value(&first).unwrap();
     let (themes, _) = server
         .themes_until("com.superlogical.terminal.program_status")
         .await;
     assert_eq!(
         sorted(themes),
-        declared(&["block:a", "block:b"], &first),
+        declared(&["block:a", "block:b"], &first_json),
         "unowned and owned blocks, not another client's"
     );
 
     server.owner("block:c", Some("client:test"));
     assert_eq!(
         server.themes_after_events().await,
-        declared(&["block:c"], &first),
+        declared(&["block:c"], &first_json),
         "taking a block declares to it, with no resize"
     );
     server.owner("block:a", Some("client:other"));
@@ -1742,6 +1759,15 @@ async fn themes_go_only_to_blocks_this_client_may_theme_once_each() {
         "new blocks start with the declared theme"
     );
 
+    assert_eq!(
+        sorted(themes_after_command(&mut server, &host, HostCommand::Theme(Some(first))).await),
+        declared(&["block:a", "block:c"], &first_json),
+        "revisiting the initial appearance updates each eligible pane"
+    );
+    assert_eq!(
+        sorted(themes_after_command(&mut server, &host, HostCommand::Theme(Some(second))).await),
+        declared(&["block:a", "block:c"], &second_json)
+    );
     let empty = json!({});
     let themes = themes_after_command(
         &mut server,
@@ -1766,6 +1792,37 @@ async fn themes_go_only_to_blocks_this_client_may_theme_once_each() {
         "under Follow server a block taken back is reset once, not left in the old theme"
     );
     drop(host);
+}
+
+#[tokio::test]
+async fn a_later_pane_receives_the_latest_theme() {
+    let mut server = ThemeServer::start(&[("block:a", None)], None).await;
+    let initial = SetTheme::new().background("#eeeeee");
+    let host = HostConnection::spawn(
+        server.endpoint.clone(),
+        None,
+        None,
+        None,
+        true,
+        Some(initial),
+    );
+    server
+        .themes_until("com.superlogical.terminal.program_status")
+        .await;
+    let current = SetTheme::new().background("#111111");
+    let args = json!(current);
+    assert_eq!(
+        themes_after_command(&mut server, &host, HostCommand::Theme(Some(current))).await,
+        declared(&["block:a"], &args)
+    );
+    server.attach_block("block:d");
+    // Push the sentinel after the view reply's sequence number, so it is newer than the view.
+    let (pending, _) = server.themes_until("session.view").await;
+    assert!(pending.is_empty());
+    assert_eq!(
+        server.themes_after_events().await,
+        declared(&["block:d"], &args)
+    );
 }
 
 #[tokio::test]

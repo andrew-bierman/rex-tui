@@ -238,7 +238,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     // The values of one setting: a short list with the current one checked.
     let values = matches!(panel.kind, PanelKind::Choice(_) | PanelKind::Chromes);
     // Lists that mark the current value keep the check's column on every row, so names align.
-    let checks = values || matches!(panel.kind, PanelKind::Themes);
+    let themes = matches!(panel.kind, PanelKind::Themes(_));
+    let checks = values || themes;
     let [vw, vh] = viewport;
     // The control a Settings popup button opened this list from, `[x, y, w, h]` where layout
     // put it: the list goes right under it, or right above when there is more room there.
@@ -311,6 +312,11 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     } else {
         40.
     };
+    let theme_header = if themes {
+        26. + if panel.error.is_some() { 33. } else { 0. }
+    } else {
+        0.
+    };
     let directory_extra = if let PanelKind::Directory(browser) = &panel.kind {
         26. + if browser.truncated { 28. } else { 0. }
     } else {
@@ -323,6 +329,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             - 16.
             - input_height
             - directory_extra
+            - theme_header
             - if activity { 28. } else { 0. }
             - footer_count as f32 * 29.
             - 56.)
@@ -342,7 +349,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         PanelKind::Picker(true) => "switcher",
         PanelKind::Picker(false) => "commands",
         PanelKind::Hosts(_) => "hosts",
-        PanelKind::Themes => "themes",
+        PanelKind::Themes(_) => "themes",
         PanelKind::Chromes => "chromes",
         PanelKind::Choice(_) => "choice",
         PanelKind::Discover => "discover",
@@ -472,16 +479,35 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                     danger: entry.danger,
                     selected: i == panel.selected && enabled,
                     actions,
-                    columns: discover
-                        .then(|| {
-                            s.machine_columns(
+                    columns: match &entry.action {
+                        Intent::PreviewedTheme(_, theme) => Some((
+                            row()
+                                .grow(1.)
+                                .gap(8.)
+                                .center_y()
+                                .child(super::themes_view::dots(
+                                    s.theme_preview(theme).dots(),
+                                    None,
+                                ))
+                                .child(
+                                    text(entry.detail.clone())
+                                        .font(ui(11.))
+                                        .color(rgb(muted()))
+                                        .grow(1.)
+                                        .shrink()
+                                        .truncate(),
+                                ),
+                            (width - 110.).min(210.),
+                        )),
+                        _ if discover => s
+                            .machine_columns(
                                 &entry.action,
                                 i == panel.selected && enabled,
                                 added_column,
                             )
-                        })
-                        .flatten()
-                        .map(|columns| (columns, name_limit)),
+                            .map(|columns| (columns, name_limit)),
+                        _ => None,
+                    },
                 },
                 i,
                 move |s: &mut Workspace, tx: &mut Tx| s.perform(action.clone(), tx),
@@ -526,7 +552,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 .error
                 .clone()
                 .unwrap_or_else(|| "Reading folder…".into()),
-            PanelKind::Themes => "No matching themes.".to_owned(),
+            PanelKind::Themes(_) => "No matching themes.".to_owned(),
             PanelKind::Discover => s.discovery_empty_message(),
             _ => "No matches. Try another name or create a session.".to_owned(),
         };
@@ -623,7 +649,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     )
     .clip_rounded(12.)
     .transition(pop_in());
-    if matches!(panel.kind, PanelKind::Directory(_)) {
+    if themes || matches!(panel.kind, PanelKind::Directory(_)) {
         surface = surface.child(
             row().h(26.).px(10.).center_y().child(
                 text(panel.title.clone())
@@ -688,6 +714,16 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 .children(activity.then(|| activity_view(s))),
         );
     }
+    if themes && let Some(error) = &panel.error {
+        surface = surface.child(
+            text(error.clone())
+                .key("compact-theme-error")
+                .px(10.)
+                .font(ui(11.))
+                .color(rgb(warning()))
+                .wrap(),
+        );
+    }
     let coverage = s.activity_coverage();
     if activity && !coverage.is_empty() {
         surface = surface.child(
@@ -725,6 +761,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     // Keep the whole surface on screen: an estimate of its height bounds the anchor.
     let estimated = input_height
         + directory_extra
+        + theme_header
         + view_h
         + if pane { 24. } else { 0. }
         + footer_count as f32 * 29.

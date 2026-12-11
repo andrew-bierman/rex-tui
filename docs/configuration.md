@@ -50,9 +50,11 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   value is Midnight), the terminal theme (`terminal_theme`: `"follow_server"`,
   `"builtin_default"` for Rex's own colours, `"follow_chrome"`, or
   `"named:<name>"` with `rex/midnight`, `rex/rose-pine`, `rex/rose-pine-moon`,
-  `rex/gruvbox-dark` or a Ghostty theme's file name), whether you have picked a
-  terminal theme yourself (`terminal_theme_chosen`) and whether this client has
-  ever declared one (`terminal_theme_declared`);
+  `rex/gruvbox-dark`, `rex/catppuccin-latte`, `rex/catppuccin-mocha` or a Ghostty
+  theme's file name), optional `light_theme` and `dark_theme` overrides in the
+  same format, whether you have picked a default theme yourself
+  (`terminal_theme_chosen`) and whether this client has ever declared one
+  (`terminal_theme_declared`);
 - interface zoom (`ui_scale`), the corner notices appear in (`notice_position`),
   the activity and notification choices (`notifications`), the Activity popup's
   last view (`activity_view`: `"session"` or `"priority"`, the default, omitted
@@ -273,26 +275,44 @@ choosing a palette moves the terminal theme from Follow server to **Follow
 chrome**, which declares the palette's paired theme to the server as below; a
 terminal theme you picked is left alone.
 
-Terminal themes (Settings → Terminal → Theme). **Follow server**, the default,
-declares nothing and shows whatever colours the server has, as long as this client
-has never declared a theme. **Rex default colours**, **Follow chrome** (the chrome
-palette's paired theme), the built-in **Midnight**, **Rosé Pine**, **Rosé Pine
-Moon** and **Gruvbox Dark**, or any Ghostty theme file are declared to the server
-with Rex's `set_theme`, which the server applies to panes this client owns or
-nobody owns; while another client owns a pane, the server keeps that client's
-colours and applies ours when this client takes the pane. New tabs and splits are
-created with the theme. Ghostty themes are read from
-`$XDG_CONFIG_HOME/ghostty/themes` (default `~/.config/ghostty/themes`), then
-`$GHOSTTY_RESOURCES_DIR/themes`, then `ghostty/themes` under each
-`$XDG_DATA_DIRS` entry; the first file with a name wins. Selection and cursor-text
-colours from a theme are drawn by this client. Rex keeps this client's last theme
-for each pane across launches and applies it whenever this client owns the pane,
-so once this client has declared any theme (remembered as
-`terminal_theme_declared`, never cleared automatically), Follow server sends one
-empty `set_theme`, Rex's own colours, to each pane this client owns or nobody owns:
-once per pane per connection, when its stream starts, when this client takes it,
-and again after a reconnect. A server without `set_theme` is reported once and the
-choice is kept for other hosts.
+Open **Settings → Terminal → Colours** and choose **Default theme**, **Light
+theme** or **Dark theme**. The library searches colour previews from the
+Default, Built-in, Custom and Ghostty groups. Its built-ins include Catppuccin
+Latte and Mocha alongside Midnight, Rosé Pine, Rosé Pine Moon and Gruvbox Dark.
+The **Change terminal theme…** command opens a compact switcher for Default when
+both appearance slots inherit, or for the active appearance when either slot
+has an override.
+
+Light and Dark inherit `terminal_theme` when their keys are absent or null.
+Choose **Use default theme** to restore inheritance, or explicitly choose
+**Follow server** to follow Rex for just that appearance. When a named theme
+becomes unavailable, the saved name stays visible and the client uses the
+default theme. An unavailable default falls back to Follow server. Older
+clients use `terminal_theme` and may discard the appearance keys when they
+save the file.
+
+Rune follows the window's system appearance. On Linux it uses the desktop
+portal when the windowing system supplies no preference. macOS and Windows
+use the window system's appearance. Rune starts with Dark when no preference
+is available. The appearance slots select terminal colours while the chrome
+palette has its own setting.
+
+Themes are read from `$XDG_CONFIG_HOME/ghostty/themes` (default
+`~/.config/ghostty/themes`), then `$GHOSTTY_RESOURCES_DIR/themes`, then
+`ghostty/themes` under each `$XDG_DATA_DIRS` entry. The first usable file for a
+name wins.
+
+Rex applies the effective theme through `terminal.set_theme` to panes this
+client owns or nobody owns. Another client's pane keeps that client's colours
+until ownership changes. New sessions, tabs and splits start with the
+effective theme. Selection and cursor-text colours are local rendering
+details. A server without theme support is reported once and the choice is
+kept for other hosts.
+
+Follow server declares nothing until this client has declared a theme. From then
+on it sends one empty declaration per eligible pane per connection, at stream
+start or once this client takes ownership. The empty declaration resets that
+client's saved theme to Rex's colours.
 
 ## Terminal display, selection and fonts
 

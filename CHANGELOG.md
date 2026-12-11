@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Terminal theme previews and appearance pairing (M2.9, M3.6).** Browse built-in and local themes by colour in Settings → Terminal → Colours, including Catppuccin Latte and Mocha. Choose separate Light and Dark themes or inherit the default. The compact switcher edits the active appearance when a pair is configured.
+
 - **Rearrange running panes from their headers (M4.2).** Drop a pane on another pane's center to swap them, or at its edge to move beside it. Balance splits sets each split to 50%. Configured directional resize steps a border by five percentage points by default. Move pane to new tab shows its availability in Commands and Settings → Shortcuts. [Scope and verification](docs/parity-2026-11/M4.2-layout-verbs.md).
 
 - **Review Rex installation and SSH host keys (#148).** Check an unfamiliar SSH fingerprint before trusting it; changed keys are refused. For a non-root Linux login without Rex, review Rex's installer and answer one question at a time, defaulting to No. Ordinary reconnects do not install anything, and no setup creates a session.
