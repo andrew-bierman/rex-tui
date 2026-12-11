@@ -8,6 +8,7 @@ use super::{
     activity::{PaneProgram, pane_activity, progress_bar, tab_progress, tab_word},
     find,
     pane_header::{self, Placement, full_bleed},
+    pane_rearrange,
     panel::{Form, Intent, PanelKind},
     tab_icons,
     term::{self, CursorLook, GridLook, Metrics, MouseGesture},
@@ -161,7 +162,7 @@ fn handle_layer_drag(s: &mut Workspace, block: &str, kind: LayerDragKind, g: &Dr
     }
 }
 
-fn floating_resize_bands(layer_id: &str, block: &str, rect: [f32; 4]) -> Vec<El> {
+fn floating_resize_regions(rect: [f32; 4]) -> Vec<(WindowEdge, [f32; 4])> {
     let [rx, ry, rw, rh] = rect;
     if rw <= 0. || rh <= 0. {
         return Vec::new();
@@ -169,7 +170,7 @@ fn floating_resize_bands(layer_id: &str, block: &str, rect: [f32; 4]) -> Vec<El>
     let b = 6.0_f32;
     let half = b / 2.;
     let corner = 10.0_f32.min(rw / 2.).min(rh / 2.);
-    let edges = [
+    [
         (
             WindowEdge::North,
             rx + corner,
@@ -226,20 +227,19 @@ fn floating_resize_bands(layer_id: &str, block: &str, rect: [f32; 4]) -> Vec<El>
             corner + half,
             corner + half,
         ),
-    ];
-    edges
-        .into_iter()
-        .map(|(edge, x, y, w, h)| {
-            let drag_block = block.to_owned();
-            el().key(format!("layer-resize:{layer_id}:{edge:?}"))
-                .absolute(x, y)
-                .size(w, h)
-                .cursor(Cursor::ResizeEdge(edge))
-                .on_drag(move |s: &mut Workspace, g, tx| {
-                    handle_layer_drag(s, &drag_block, LayerDragKind::Resize(edge), g, tx);
-                })
-        })
-        .collect()
+    ]
+    .into_iter()
+    .map(|(edge, x, y, w, h)| (edge, [x, y, w, h]))
+    .collect()
+}
+
+fn focus_header(s: &mut Workspace, block: &str, tx: &mut Tx) {
+    if s.focused_block().as_deref() != Some(block)
+        && let Some(t) = s.terminals.get(&s.term_key(block))
+    {
+        let _ = t.connection.commands.focus();
+    }
+    tx.blur();
 }
 
 fn header(
@@ -272,25 +272,35 @@ fn header(
         .gap(pane_header::HEADER_GAP)
         .center_y()
         .preserve_focus_on_press(true)
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
-            if s.focused_block().as_deref() != Some(id.as_str())
-                && let Some(t) = s.terminals.get(&s.term_key(&id))
-            {
-                let _ = t.connection.commands.focus();
-            }
-            tx.blur();
-        })
+        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| focus_header(s, &id, tx))
         .on_secondary_press(move |s: &mut Workspace, p, _| {
             s.pane_menu(menu_id.clone(), Some((p.x, p.y)))
         });
-    let h = if can_drag_floating_layer(s, window, block) {
+    let h = if s.model().connected
+        && window.zoomed_block_id.is_none()
+        && layers::visible_panes(window) > 1
+    {
         let drag_id = block.to_owned();
-        h.on_drag(move |s: &mut Workspace, g, tx| {
-            handle_layer_drag(s, &drag_id, LayerDragKind::Move, g, tx);
-        })
+        h.cursor(Cursor::Grab)
+            .on_drag(move |s: &mut Workspace, g, tx| {
+                pane_rearrange::handle_drag(s, &drag_id, g, tx);
+            })
     } else {
         h
     };
+    // On floating panes the free space beside the title still moves the whole layer.
+    let mut spacer = el().grow(1.).h_full();
+    if can_drag_floating_layer(s, window, block) {
+        let drag_id = block.to_owned();
+        let click_id = block.to_owned();
+        spacer = spacer
+            .cursor(Cursor::Move)
+            .preserve_focus_on_press(true)
+            .on_press_tx(move |s: &mut Workspace, tx| focus_header(s, &click_id, tx))
+            .on_drag(move |s: &mut Workspace, g, tx| {
+                handle_layer_drag(s, &drag_id, LayerDragKind::Move, g, tx);
+            });
+    }
     // The pane's own program before its name, as the title row draws the lone pane's: the
     // tab glyph rule, lit with its pane, and faded with the name where headers fade. The
     // glyph is decided from the room the row will have: its pads and gaps, the buttons it
@@ -338,7 +348,7 @@ fn header(
         Some(word) => h.child(pane_word_el(s, block, word, 11.)),
         None => h,
     }
-    .child(el().grow(1.));
+    .child(spacer);
     let h = match strip {
         Some(strip) => h.child(strip),
         None => h,
@@ -1030,151 +1040,227 @@ fn target_block(s: &Workspace) -> Option<String> {
     .flatten()
 }
 
-/// `px` is device pixels per point, for drawing terminal box drawing on whole pixels.
-pub fn area(s: &Workspace, px: f32) -> El {
-    let m = Metrics { px, ..s.metrics() };
-    let mut area = el()
-        .key("panes")
-        .grow(1.)
-        .h_full()
-        .min_w(0.)
-        .on_layout(|s: &mut Workspace, r| s.area = r);
-    let Some(current) = s.model().window() else {
-        return area.child(empty(s));
-    };
-    let focused = s.focused_block();
-    let target = target_block(s);
+/// Back-to-front pane hit regions, shared by rendering and header drop targeting.
+#[derive(PartialEq)]
+pub(super) enum Surface {
+    Card(layout::Placement, [f32; 4]),
+    Divider(layout::Divider, [f32; 4]),
+    LayerResize {
+        layer: String,
+        block: String,
+        edge: WindowEdge,
+        rect: [f32; 4],
+    },
+}
+
+impl Surface {
+    pub(super) fn rect(&self) -> [f32; 4] {
+        match self {
+            Self::Card(_, rect) | Self::Divider(_, rect) | Self::LayerResize { rect, .. } => *rect,
+        }
+    }
+}
+
+fn divider_rect(s: &Workspace, divider: &layout::Divider) -> [f32; 4] {
+    let [ix, iy, iw, ih] = inner(s);
+    let [x, y, w, h] = divider.rect;
+    if divider.horizontal {
+        [
+            ix + (x + w * divider.ratio) as f32 * iw - 5.,
+            iy + y as f32 * ih,
+            10.,
+            h as f32 * ih,
+        ]
+    } else {
+        [
+            ix + x as f32 * iw,
+            iy + (y + h * divider.ratio) as f32 * ih - 5.,
+            w as f32 * iw,
+            10.,
+        ]
+    }
+}
+
+pub(super) fn surfaces(s: &Workspace, window: &Window) -> Vec<Surface> {
     let preview = s.drag.as_ref().map(|d| (d.divider.key(), d.ratio));
     let layer_preview = s
         .valid_layer_drag()
         .map(|d| (d.target.layer.as_str(), d.bounds));
     let (panes, dividers) = layout::placements_with_layer(
-        current,
+        window,
         preview.as_ref().map(|(k, r)| (k.as_str(), *r)),
         layer_preview,
     );
-    let can_resize_layers = current.zoomed_block_id.is_none() && s.layer_gate().is_none();
-    let bleed = full_bleed(s, current);
+    let mut dividers_by_layer = std::collections::HashMap::<_, Vec<_>>::new();
+    for divider in dividers {
+        // Use the layer itself so legacy views without layer IDs keep the same ordering.
+        let layer = layers::layer_of(window, &divider.before).map(std::ptr::from_ref);
+        let rect = divider_rect(s, &divider);
+        dividers_by_layer
+            .entry(layer)
+            .or_default()
+            .push(Surface::Divider(divider, rect));
+    }
+    let mut surfaces = Vec::new();
+    let bleed = full_bleed(s, window);
+    let can_resize_layers = window.zoomed_block_id.is_none() && s.layer_gate().is_none();
     let mut panes = panes.into_iter().peekable();
-    while let Some(placement) = panes.next() {
-        let pane_bleed = bleed && !placement.floating;
-        let rect = if pane_bleed {
+    while let Some(pane) = panes.next() {
+        let rect = if bleed && !pane.floating {
             [0., 0., s.area[2], s.area[3]]
         } else {
-            card_rect(s, placement.rect)
+            card_rect(s, pane.rect)
         };
-        let is_focus = focused.as_deref() == Some(placement.block.as_str());
-        let state = if target.as_deref() == Some(placement.block.as_str())
-            || s.drop_hover.as_deref() == Some(placement.block.as_str())
-        {
-            CardState::Target
-        } else if is_focus && s.panel.is_none() {
-            CardState::Focused
-        } else {
-            CardState::Plain
-        };
-        area = area.child(pane_card(
-            s,
-            current,
-            &placement.block,
-            rect,
-            &m,
-            state,
-            is_focus && s.panel.is_none(),
-            pane_bleed || s.settings.pane_density == PaneDensity::Compact,
-        ));
-        let layer_ends = panes
-            .peek()
-            .is_none_or(|next| next.layer_id != placement.layer_id);
+        let layer = layers::layer_of(window, &pane.block);
+        let last_on_layer = panes.peek().is_none_or(|next| {
+            layer.map(std::ptr::from_ref)
+                != layers::layer_of(window, &next.block).map(std::ptr::from_ref)
+        });
+        if !last_on_layer {
+            surfaces.push(Surface::Card(pane, rect));
+            continue;
+        }
+        let block = pane.block.clone();
+        surfaces.push(Surface::Card(pane, rect));
+        // A layer's dividers sit above its own cards and below any covering layer.
+        if let Some(dividers) = dividers_by_layer.remove(&layer.map(std::ptr::from_ref)) {
+            surfaces.extend(dividers);
+        }
         if can_resize_layers
-            && placement.floating
-            && layer_ends
-            && let Some(layer_id) = placement.layer_id.as_deref()
-            && let Some(layer) = current
-                .layers
-                .iter()
-                .find(|l| l.layer_id.as_deref() == Some(layer_id))
-            && layers::floating(layer)
-            && !layers::minimized(layer)
+            && let Some(layer) =
+                layer.filter(|layer| layers::floating(layer) && !layers::minimized(layer))
+            && let Some(id) = &layer.layer_id
         {
             let bounds = layer_preview
-                .filter(|(id, _)| *id == layer_id)
-                .map(|(_, b)| b)
+                .filter(|(preview_id, _)| *preview_id == id)
+                .map(|(_, bounds)| bounds)
                 .or_else(|| layer.bounds.as_slice().try_into().ok())
                 .unwrap_or([0., 0., 1., 1.]);
-            let layer_rect = card_rect(s, bounds);
-            for band in floating_resize_bands(layer_id, &placement.block, layer_rect) {
-                area = area.child(band);
-            }
+            surfaces.extend(
+                floating_resize_regions(card_rect(s, bounds))
+                    .into_iter()
+                    .map(|(edge, rect)| Surface::LayerResize {
+                        layer: id.clone(),
+                        block: block.clone(),
+                        edge,
+                        rect,
+                    }),
+            );
         }
     }
-    let [ix, iy, iw, ih] = inner(s);
-    for divider in dividers {
-        let [x, y, w, h] = divider.rect;
-        let horizontal = divider.horizontal;
-        let dragging = s
-            .drag
-            .as_ref()
-            .is_some_and(|d| d.divider.key() == divider.key());
-        let handle = if horizontal {
-            el().absolute(
-                ix + (x + w * divider.ratio) as f32 * iw - 5.,
-                iy + y as f32 * ih,
-            )
-            .w(10.)
-            .h(h as f32 * ih)
-        } else {
-            el().absolute(
-                ix + x as f32 * iw,
-                iy + (y + h * divider.ratio) as f32 * ih - 5.,
-            )
-            .h(10.)
-            .w(w as f32 * iw)
-        };
-        let d = divider.clone();
-        area = area.child(
-            divider_handle(
-                handle.key(format!("divider:{}", divider.key())),
-                horizontal,
-                dragging,
-                s.settings.pane_density == PaneDensity::Compact,
-            )
-            .on_drag(move |s: &mut Workspace, g, tx| {
-                let Some(session) = s.model().selected.clone() else {
-                    return;
+    surfaces
+}
+
+/// `px` is device pixels per point, for drawing terminal box drawing on whole pixels.
+pub fn area(s: &Workspace, px: f32) -> El {
+    let m = Metrics { px, ..s.metrics() };
+    let mut area =
+        el().key("panes")
+            .grow(1.)
+            .h_full()
+            .min_w(0.)
+            .on_layout(|s: &mut Workspace, r| {
+                s.area = r;
+                s.validate_pane_drag();
+            });
+    let Some(current) = s.model().window() else {
+        return area.child(empty(s));
+    };
+    let focused = s.focused_block();
+    let target = target_block(s);
+    let bleed = full_bleed(s, current);
+    let surfaces = surfaces(s, current);
+    let drop = s.pane_drop_cue(&surfaces);
+    for surface in surfaces {
+        let [x, y, w, h] = surface.rect();
+        area = area.child(match surface {
+            Surface::Card(pane, rect) => {
+                let is_focus = focused.as_deref() == Some(pane.block.as_str());
+                let state = if target.as_deref() == Some(pane.block.as_str())
+                    || s.drop_hover.as_deref() == Some(pane.block.as_str())
+                {
+                    CardState::Target
+                } else if is_focus && s.panel.is_none() {
+                    CardState::Focused
+                } else {
+                    CardState::Plain
                 };
-                if g.phase == Phase::Down || s.drag.is_none() {
-                    s.drag = Some(DividerDrag {
-                        host: s.active,
-                        session,
-                        divider: d.clone(),
-                        start: d.ratio,
-                        ratio: d.ratio,
-                    });
+                let mut card = pane_card(
+                    s,
+                    current,
+                    &pane.block,
+                    rect,
+                    &m,
+                    state,
+                    is_focus && s.panel.is_none(),
+                    (bleed && !pane.floating) || s.settings.pane_density == PaneDensity::Compact,
+                );
+                if let Some((drop, generation)) =
+                    drop.filter(|(drop, _)| drop.pane.block == pane.block)
+                {
+                    card = card.child(drop.cue(w, h, generation));
                 }
-                let [_, _, iw, ih] = inner(s);
-                let scale = s.ui_scale() as f64;
-                if let Some(drag) = &mut s.drag {
-                    let [_, _, w, h] = drag.divider.rect;
-                    let moved = if drag.divider.horizontal {
-                        g.dx as f64 / (iw as f64 * w * scale)
-                    } else {
-                        g.dy as f64 / (ih as f64 * h * scale)
-                    };
-                    drag.ratio = (drag.start + moved).clamp(0.1, 0.9);
-                }
-                tx.instant();
-                if g.phase == Phase::Up {
-                    if g.cancelled() {
-                        s.drag = None;
-                    } else {
-                        s.finish_drag();
-                    }
-                }
-            }),
-        );
+                card
+            }
+            Surface::Divider(divider, _) => divider_el(s, divider, [x, y, w, h]),
+            Surface::LayerResize {
+                layer, block, edge, ..
+            } => el()
+                .key(format!("layer-resize:{layer}:{edge:?}"))
+                .absolute(x, y)
+                .size(w, h)
+                .cursor(Cursor::ResizeEdge(edge))
+                .on_drag(move |s: &mut Workspace, g, tx| {
+                    handle_layer_drag(s, &block, LayerDragKind::Resize(edge), g, tx);
+                }),
+        });
     }
     area
+}
+
+fn divider_el(s: &Workspace, divider: layout::Divider, [x, y, w, h]: [f32; 4]) -> El {
+    let horizontal = divider.horizontal;
+    let key = divider.key();
+    let dragging = s.drag.as_ref().is_some_and(|d| d.divider.key() == key);
+    divider_handle(
+        el().absolute(x, y).size(w, h).key(format!("divider:{key}")),
+        horizontal,
+        dragging,
+        s.settings.pane_density == PaneDensity::Compact,
+    )
+    .on_drag(move |s: &mut Workspace, g, tx| {
+        let Some(session) = s.model().selected.clone() else {
+            return;
+        };
+        if g.phase == Phase::Down || s.drag.is_none() {
+            s.drag = Some(DividerDrag {
+                host: s.active,
+                session,
+                divider: divider.clone(),
+                start: divider.ratio,
+                ratio: divider.ratio,
+            });
+        }
+        let [_, _, iw, ih] = inner(s);
+        let scale = s.ui_scale() as f64;
+        if let Some(drag) = &mut s.drag {
+            let [_, _, w, h] = drag.divider.rect;
+            let moved = if drag.divider.horizontal {
+                g.dx as f64 / (iw as f64 * w * scale)
+            } else {
+                g.dy as f64 / (ih as f64 * h * scale)
+            };
+            drag.ratio = (drag.start + moved).clamp(0.1, 0.9);
+        }
+        tx.instant();
+        if g.phase == Phase::Up {
+            if g.cancelled() {
+                s.drag = None;
+            } else {
+                s.finish_drag();
+            }
+        }
+    })
 }
 
 /// A drag target with a permanent straight separator in Compact density, otherwise a hover line.

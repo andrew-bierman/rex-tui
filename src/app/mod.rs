@@ -32,6 +32,7 @@ mod host_key;
 mod pair_device;
 mod pane_header;
 mod pane_moves;
+mod pane_rearrange;
 mod pane_verbs;
 mod panel;
 mod panes;
@@ -171,7 +172,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         Some(_) => dialogs::dialog(s, viewport),
         None => None,
     };
-    root = root.child(open.unwrap_or_else(popups::overlay));
+    root = root.children(open);
     let mut window = el()
         .key("window")
         .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
@@ -273,6 +274,7 @@ fn poll(s: &mut Workspace, _: f64, tx: &mut Tx) -> bool {
         s.last_tab = reveal;
         changed = true;
     }
+    changed |= s.validate_pane_drag();
     if s.expire_notices() {
         changed = true;
     }

@@ -27,7 +27,7 @@ fn keys(payload: &Value) -> Vec<&str> {
 }
 
 /// One floating layer with `blocks`, named `id`, optionally minimized.
-fn layer(id: &str, state: Option<&str>, blocks: &[&str]) -> Value {
+pub(super) fn layer(id: &str, state: Option<&str>, blocks: &[&str]) -> Value {
     let layout = match blocks {
         [one] => json!({"block_id": one}),
         [one, two] => json!({"split":{"direction":"horizontal","ratio":0.5,
@@ -52,7 +52,7 @@ fn layer(id: &str, state: Option<&str>, blocks: &[&str]) -> Value {
 }
 
 /// The tab's tiled layer: `blocks` in one horizontal chain, or empty.
-fn tiled(blocks: &[&str]) -> Value {
+pub(super) fn tiled(blocks: &[&str]) -> Value {
     let layout = match blocks {
         [] => Value::Null,
         [one] => json!({"block_id": one}),
@@ -75,7 +75,7 @@ fn tiled(blocks: &[&str]) -> Value {
 
 /// Host 0 connected on session "s" at `revision`, showing tab "dev" (whose layers `dev` are,
 /// back to front) with `focused`; connection epoch 7.
-fn floating_workspace(
+pub(super) fn floating_workspace(
     revision: u32,
     dev: Vec<Value>,
     focused: &str,
@@ -2107,7 +2107,7 @@ fn panes_area_api12_emits_no_resize_bands_and_tiled_divider_drag_unchanged() {
         );
     }
 
-    // Header drag on API 12 does nothing.
+    // API 12 cannot move the layer. A drag released within its source card also sends no layout edit.
     let hdr = find_el(&rt, "pane-header:block:f");
     let start = (
         hdr.rect[0] + hdr.rect[2] / 2.,
@@ -2118,7 +2118,8 @@ fn panes_area_api12_emits_no_resize_bands_and_tiled_divider_drag_unchanged() {
     rt.pointer_up(start.0 + 40., start.1 + 30.);
     settle(&mut rt);
     assert!(rt.state.layer_drag.is_none());
-    assert!(requests(&rx).is_empty());
+    let sent = requests(&rx);
+    assert!(sent.is_empty(), "{sent:?}");
 
     // Tiled divider drag still sends session.resize_pane.
     let div = rt

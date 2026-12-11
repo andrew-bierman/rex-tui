@@ -44,6 +44,8 @@ mod pane_ergonomics_tests;
 mod pane_header_icon_tests;
 #[path = "pane_header_tests.rs"]
 mod pane_header_tests;
+#[path = "pane_rearrange_tests.rs"]
+mod pane_rearrange_tests;
 #[path = "pane_verb_tests.rs"]
 mod pane_verb_tests;
 #[path = "polish_tests.rs"]

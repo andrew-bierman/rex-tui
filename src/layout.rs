@@ -69,14 +69,14 @@ fn shell_layout_sets_the_shell_and_theme_only_when_given() {
     );
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
     pub block: String,
     pub rect: [f64; 4],
     pub layer_id: Option<String>,
     pub floating: bool,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Divider {
     pub split_id: Option<String>,
     pub before: String,
