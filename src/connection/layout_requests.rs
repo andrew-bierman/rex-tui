@@ -187,6 +187,13 @@ impl Request {
         })
     }
 
+    pub fn balance(scope: Scope, window: &Window) -> Option<Vec<Self>> {
+        layout::balanced(window)
+            .iter()
+            .map(|divider| Self::resize(scope.clone(), window, divider))
+            .collect()
+    }
+
     pub(super) fn session(&self) -> &str {
         &self.scope.session
     }

@@ -558,6 +558,7 @@ pub struct Entry {
     pub id: Option<std::borrow::Cow<'static, str>>,
     pub label: String,
     pub detail: String,
+    pub unavailable: Option<&'static str>,
     pub action: Intent,
     pub group: String,
     /// Optional identity when different groups can have the same displayed name.
@@ -597,6 +598,7 @@ impl Entry {
             id: None,
             label: label.into(),
             detail: detail.into(),
+            unavailable: None,
             group: group.into(),
             group_key: None,
             followup: action.opens_followup(),

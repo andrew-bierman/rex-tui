@@ -2,7 +2,7 @@
 //! says, and the filter by name and by key.
 use super::*;
 use crate::app::{
-    actions,
+    actions, compatibility,
     panel::SettingsSection,
     settings_view::SHORTCUT_CATEGORIES,
     shortcuts_page::{Row, listing, rows},
@@ -899,7 +899,7 @@ fn bound_aliases_and_unsupported_bindings_keep_their_identity_and_diagnostics() 
         unsupported
             .notes
             .iter()
-            .any(|n| n.contains("recognized but not supported"))
+            .any(|n| n.contains(compatibility::NEW_TAB))
     );
     assert_eq!(map.diagnostics.len(), 1);
     let conditional = all.iter().find(|r| r.action == "client.find.next").unwrap();
@@ -920,12 +920,7 @@ fn bound_aliases_and_unsupported_bindings_keep_their_identity_and_diagnostics() 
         .into_iter()
         .find(|e| e.key.as_deref() == Some("shortcut-problem-0"))
         .unwrap();
-    assert!(
-        problem
-            .text
-            .unwrap()
-            .contains("recognized but not supported")
-    );
+    assert!(problem.text.unwrap().contains(compatibility::NEW_TAB));
 }
 
 #[test]

@@ -71,6 +71,7 @@ const IDS: &[&str] = &[
     "pane.resize.down",
     "pane.balance",
     "pane.move_to_tab",
+    "pane.move_to_new_tab",
     "pane.prompt_previous",
     "pane.prompt_next",
     "pane.page_up",

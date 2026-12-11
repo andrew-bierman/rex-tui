@@ -460,6 +460,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                     program: entry.program,
                     label: &entry.label,
                     detail: &entry.detail,
+                    unavailable: entry.unavailable,
                     tone: entry.tone,
                     keys: &entry.keys,
                     height: if entry.footer { 28. } else { row_height },

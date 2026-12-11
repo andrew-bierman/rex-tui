@@ -213,6 +213,30 @@ fn header_click_menu_buttons_and_terminal_selection_keep_their_inputs() {
 }
 
 #[test]
+fn commands_opens_inside_the_existing_overlay_at_full_parent_opacity() {
+    let (ws, _) = two_panes();
+    let mut rt = drawn(ws);
+    let idle = element(&rt, "overlay").expect("mounted overlay");
+    assert_eq!(idle.opacity, 1.);
+    rt.update(|ws, tx| {
+        assert!(crate::app::actions::run(
+            ws,
+            "client.palette.toggle",
+            &serde_json::Value::Null,
+            tx
+        ));
+    });
+    rt.frame(1. / 60.);
+    let open = element(&rt, "overlay").expect("open overlay");
+    assert_eq!(open.path, idle.path);
+    assert_eq!(
+        open.opacity, 1.,
+        "the blur must see the workspace during the popup fade"
+    );
+    assert!(element(&rt, "menu-surface").is_some());
+}
+
+#[test]
 fn click_slop_invalid_drop_release_without_preview_and_escape_send_zero() {
     let (ws, host) = two_panes();
     let mut rt = drawn(ws);
@@ -299,6 +323,78 @@ fn observed_geometry_connection_tab_focus_and_modal_changes_cancel_capture() {
         release(&mut rt, target);
         assert!(requests(&host).is_empty(), "{change}");
     }
+}
+
+#[test]
+fn a_disappearing_destination_or_saved_host_switch_refuses_the_captured_drag() {
+    for change in ["destination", "host"] {
+        let (mut ws, _) = two_panes();
+        if change == "host" {
+            let mut other = super::workspace_hosts(2);
+            other.hosts[0].model = ws.hosts[0].model.clone();
+            ws = other;
+        }
+        let outgoing = super::capture_host(&mut ws, 0);
+        let incoming = (change == "host").then(|| super::capture_host(&mut ws, 1));
+        let mut rt = drawn(ws);
+        let target = center(&rt, "pane:block:b");
+        begin(&mut rt);
+        move_to(&mut rt, target);
+        cue(&rt, "block:b", "Swap panes");
+        if change == "host" {
+            rt.update(|ws, tx| ws.activate_host(1, tx));
+        } else {
+            report(&mut rt, |model| {
+                let layer = &mut model.views.get_mut("s").unwrap().windows[0].layers[0];
+                layer
+                    .blocks
+                    .retain(|b| b.block_id.as_deref() == Some("block:a"));
+                layer.layout =
+                    serde_json::from_value(tiled(&["block:a"])["layout"].clone()).unwrap();
+            });
+        }
+        tick(&mut rt);
+        release(&mut rt, target);
+        assert!(drop_cue(&rt).is_none());
+        assert!(requests(&outgoing).is_empty());
+        assert!(incoming.is_none_or(|rx| requests(&rx).is_empty()));
+        assert!(rt.elements().iter().any(|el| {
+            el.text
+                .as_deref()
+                .is_some_and(|text| text.contains("layout changed"))
+        }));
+    }
+}
+
+#[test]
+fn a_move_below_repositions_the_source_only_after_the_server_reports_it() {
+    let (ws, host) = two_panes();
+    let mut rt = drawn(ws);
+    let source = rect(&rt, "pane:block:a");
+    let target = rect(&rt, "pane:block:b");
+    let point = (target[0] + target[2] / 2., target[1] + target[3] - 12.);
+    begin(&mut rt);
+    move_to(&mut rt, point);
+    cue(&rt, "block:b", "Move below");
+    release(&mut rt, point);
+    assert_eq!(requests(&host)[0].0, "session.move_block");
+    assert_rect_near(rect(&rt, "pane:block:a"), source);
+    assert_rect_near(rect(&rt, "pane:block:b"), target);
+
+    report(&mut rt, |model| {
+        let view = model.views.get_mut("s").unwrap();
+        view.revision += 1;
+        view.windows[0].layers[0].layout = serde_json::from_value(json!({
+            "split": {"direction":"vertical", "ratio":0.5,
+                "before":{"block_id":"block:b"}, "after":{"block_id":"block:a"}}
+        }))
+        .unwrap();
+    });
+    let source = rect(&rt, "pane:block:a");
+    let target = rect(&rt, "pane:block:b");
+    assert!((source[0] - target[0]).abs() < 0.5);
+    assert!(source[1] >= target[1] + target[3] - 0.5);
+    assert!(requests(&host).is_empty());
 }
 
 #[test]

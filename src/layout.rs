@@ -249,45 +249,29 @@ fn walk(
     walk(after, b, layer_id, floating, drag, panes, dividers);
 }
 
-/// Proposed resize requests that give each branch in a same-direction chain equal space.
-/// A perpendicular subtree occupies one slot; it is balanced independently. Only the returned
-/// ratios are sent to the server: the caller must not install the proposed layout locally.
+/// Explicit balance covers every boundary in the server view, including hidden layers.
 pub fn balanced(window: &Window) -> Vec<Divider> {
-    fn slots(node: &ViewLayoutNode, direction: rexrs::api::Direction) -> usize {
-        if node.block_id.is_none()
-            && let Some(split) = &node.split
-            && split.direction == direction
-            && let (Some(before), Some(after)) = (&split.before, &split.after)
-        {
-            slots(before, direction) + slots(after, direction)
-        } else {
-            1
-        }
+    let mut panes = Vec::new();
+    let mut dividers = Vec::new();
+    for node in window
+        .layers
+        .iter()
+        .filter_map(|layer| layer.layout.as_ref())
+    {
+        walk(
+            node,
+            [0., 0., 1., 1.],
+            None,
+            false,
+            None,
+            &mut panes,
+            &mut dividers,
+        );
     }
-    fn balance(node: &mut ViewLayoutNode) {
-        if node.block_id.is_some() {
-            return;
-        }
-        let Some(split) = &mut node.split else {
-            return;
-        };
-        let (Some(before), Some(after)) = (&mut split.before, &mut split.after) else {
-            return;
-        };
-        let a = slots(before, split.direction);
-        let b = slots(after, split.direction);
-        split.ratio = a as f64 / (a + b) as f64;
-        balance(before);
-        balance(after);
+    for divider in &mut dividers {
+        divider.ratio = 0.5;
     }
-    let mut proposal = window.clone();
-    proposal.zoomed_block_id = None;
-    for layer in &mut proposal.layers {
-        if let Some(node) = &mut layer.layout {
-            balance(node);
-        }
-    }
-    placements(&proposal, None).1
+    dividers
 }
 
 /// A side of a pane: where its neighbour is, or which way one of its borders moves.
@@ -488,7 +472,7 @@ mod tests {
         .unwrap()
     }
     #[test]
-    fn balance_equalizes_three_pane_chains_without_mutating_server_geometry() {
+    fn balance_halves_each_boundary_including_in_hidden_layouts() {
         for direction in ["horizontal", "vertical"] {
             let window: Window = serde_json::from_value(json!({"layers":[{
                 "kind":"tiled", "bounds":[0,0,1,1],
@@ -501,7 +485,7 @@ mod tests {
             let borders = balanced(&window);
             assert_eq!(borders.len(), 2);
             assert_eq!((&*borders[0].before, &*borders[0].after), ("a", "b"));
-            assert_eq!(borders[0].ratio, 1. / 3.);
+            assert_eq!(borders[0].ratio, 0.5);
             assert_eq!(borders[1].ratio, 0.5);
             assert_eq!(borders[0].horizontal, direction == "horizontal");
             let original = placements(&window, None).1;
@@ -514,6 +498,8 @@ mod tests {
         assert_eq!(borders.len(), 3);
         assert!(borders.iter().all(|d| d.ratio == 0.5));
         mixed.layers[0].state = Some("minimized".into());
+        assert_eq!(balanced(&mixed).len(), 3);
+        mixed.layers.remove(0);
         assert!(balanced(&mixed).is_empty());
     }
 

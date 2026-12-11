@@ -300,6 +300,113 @@ async fn layout_reports_refusal_lost_reply_and_failed_refresh_without_replay() {
     layout_failure(Failure::RefreshRefused, "server accepted the layout change").await;
 }
 
+#[derive(Clone, Copy)]
+enum BalanceEnd {
+    Complete,
+    Stale,
+    Refused,
+    Unknown,
+    RefreshFailed,
+}
+
+#[tokio::test]
+async fn balance_refreshes_between_boundaries_and_reports_partial_results_without_replay() {
+    for (end, count, reason) in [
+        (BalanceEnd::Complete, 2, ""),
+        (BalanceEnd::Stale, 1, "layout changed"),
+        (BalanceEnd::Refused, 1, "refused the layout change"),
+        (BalanceEnd::Unknown, 1, "outcome is unknown"),
+        (
+            BalanceEnd::RefreshFailed,
+            2,
+            "updated layout could not be read",
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut ws = accept(&listener, "rex.control.v1").await;
+            let boot_request = bootstrap(&mut ws).await;
+            ready(&mut ws, &boot_request).await;
+            let mut first = view();
+            first["revision"] = json!(2);
+            let outer = &mut first["windows"][0]["layers"][0]["layout"]["split"];
+            if matches!(end, BalanceEnd::Stale) {
+                outer["after"] = json!({"block_id": "block:d"});
+            }
+            for (index, (before, after)) in [("block:b", "block:c"), ("block:c", "block:d")]
+                .into_iter()
+                .enumerate()
+            {
+                let mut edit = next(&mut ws).await;
+                assert_eq!(edit["method"], "session.resize_pane");
+                assert_eq!(
+                    edit["payload"],
+                    json!({
+                        "session_id":SESSION, "before_block_id":before, "after_block_id":after,
+                        "direction":"horizontal", "ratio":0.5
+                    })
+                );
+                if index == 1 && matches!(end, BalanceEnd::Unknown) {
+                    drop(ws);
+                    ws = accept(&listener, "rex.control.v1").await;
+                    let boot_request = bootstrap(&mut ws).await;
+                    ready(&mut ws, &boot_request).await;
+                    break;
+                }
+                if index == 0 || !matches!(end, BalanceEnd::Refused) {
+                    reply(&mut ws, &edit, 2 + 2 * index as u64, json!({})).await;
+                    edit = expect_view(&mut ws).await;
+                }
+                if index == 0 {
+                    reply(&mut ws, &edit, 3, first.clone()).await;
+                    if matches!(end, BalanceEnd::Stale) {
+                        break;
+                    }
+                } else if matches!(end, BalanceEnd::Complete) {
+                    let mut last = first.clone();
+                    last["revision"] = json!(3);
+                    last["windows"][0]["layers"][0]["layout"]["split"]["after"]["split"]["ratio"] =
+                        json!(0.5);
+                    reply(&mut ws, &edit, 5, last).await;
+                } else {
+                    send(
+                        &mut ws,
+                        json!({"type":"response","id":edit["id"],
+                        "error":{"code":"conflict","status":409,"message":"private refusal"}}),
+                    )
+                    .await;
+                }
+            }
+            closed(&mut ws).await;
+        });
+
+        let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+        connected(&host).await;
+        {
+            let model = host.model.lock().unwrap();
+            let edits = Request::balance(scope(&model), model.window().unwrap()).unwrap();
+            assert_eq!(edits.len(), 2);
+            host.commands.send(HostCommand::Balance(edits)).unwrap();
+        }
+        let progress = format!("acknowledged {count} of 2");
+        until(&host, |m| {
+            if matches!(end, BalanceEnd::Complete) {
+                m.views[SESSION].revision == 3
+            } else {
+                m.connected
+                    && (!matches!(end, BalanceEnd::Unknown) || m.connection_epoch == 2)
+                    && m.notice
+                        .as_deref()
+                        .is_some_and(|n| n.contains(&progress) && n.contains(reason))
+            }
+        })
+        .await;
+        drop(host);
+        server.await.unwrap();
+    }
+}
+
 #[test]
 fn resize_rechecks_axis_order_and_split_identity_even_in_nested_legacy_layouts() {
     let split = |id: Option<&str>| {

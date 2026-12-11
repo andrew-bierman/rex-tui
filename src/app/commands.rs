@@ -15,7 +15,7 @@
 //! by the same name is not listed twice.
 use super::{
     about::{self, REPOSITORY},
-    actions, find, help, keycaps, pane_header,
+    actions, compatibility, find, help, keycaps, pane_header,
     panel::{Entry, Intent, LayerAction, PaneAction, SessionAction, SessionTarget},
     splits::SplitWay,
     workspace::Workspace,
@@ -37,7 +37,7 @@ pub const REPORT_ISSUE: &str = "client.issue.report";
 /// Registered actions with no row: each needs an argument Commands cannot ask for, or is
 /// the list itself.
 #[cfg(test)]
-pub const NOT_LISTED: [(&str, &str); 29] = [
+pub const NOT_LISTED: [(&str, &str); 28] = [
     (
         "pane.prompt_previous",
         "compatibility alias of an existing Commands row",
@@ -61,10 +61,6 @@ pub const NOT_LISTED: [(&str, &str); 29] = [
     (
         "pane.move.down",
         "compatibility alias of an existing Commands row",
-    ),
-    (
-        "pane.move_to_new_tab",
-        "recognized but the supported server API cannot move an existing pane to a new window",
     ),
     (
         "pane.focus.left",
@@ -692,6 +688,14 @@ impl Workspace {
             )
             .section(3),
             Command::action(
+                compatibility::MOVE_TO_NEW_TAB,
+                G,
+                compatibility::title(compatibility::MOVE_TO_NEW_TAB),
+                compatibility::MOVE_TO_NEW_TAB,
+            )
+            .section(3)
+            .enabled(false),
+            Command::action(
                 "pane.prompt_previous",
                 G,
                 "Previous prompt",
@@ -1148,6 +1152,7 @@ impl Workspace {
         commands.extend(self.app_commands());
         for command in &mut commands {
             self.shortcut_details(std::slice::from_mut(&mut command.entry));
+            command.entry.unavailable = compatibility::unsupported(&command.id);
         }
         let server = self.server_commands(&commands);
         commands.splice(after_host..after_host, server);

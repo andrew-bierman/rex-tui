@@ -180,6 +180,7 @@ pub struct Row<'a> {
     pub surface: &'a str,
     pub label: &'a str,
     pub detail: &'a str,
+    pub unavailable: Option<&'a str>,
     /// The detail is an activity word in this colour: it stays beside the row's actions.
     pub tone: Option<u32>,
     /// The row's shortcut, drawn as keycaps in place of the detail text.
@@ -263,8 +264,9 @@ pub fn list_row(
         .role("menuitem")
         // The highlighted row is what assistive technology announces: an activity word
         // is part of that, where a hint is not.
-        .label(match r.tone {
-            Some(_) if !r.detail.is_empty() => format!("{}, {}", r.label, r.detail),
+        .label(match (r.unavailable, r.tone) {
+            (Some(reason), _) => format!("{}, {reason}", r.label),
+            (_, Some(_)) if !r.detail.is_empty() => format!("{}, {}", r.label, r.detail),
             _ => r.label.to_owned(),
         })
         .w_full()
@@ -272,7 +274,9 @@ pub fn list_row(
         .px(9.)
         .gap(8.)
         .center_y()
-        .help_when_truncated(if r.detail.is_empty() {
+        .help_when_truncated(if let Some(reason) = r.unavailable {
+            format!("{} · {reason}", r.label)
+        } else if r.detail.is_empty() {
             r.label.to_owned()
         } else {
             format!("{} · {}", r.label, r.detail)
@@ -345,6 +349,15 @@ pub fn list_row(
         } else {
             label
         });
+    if let Some(reason) = r.unavailable {
+        e = e.child(
+            text(reason.to_owned())
+                .font(ui(11.))
+                .color(detail)
+                .truncate()
+                .shrink(),
+        );
+    }
     let has_actions = r.actions.is_some();
     match r.actions.filter(|_| r.selected) {
         Some(actions) => {

@@ -276,24 +276,34 @@ fn header(
         .on_secondary_press(move |s: &mut Workspace, p, _| {
             s.pane_menu(menu_id.clone(), Some((p.x, p.y)))
         });
-    let h = if s.model().connected
+    let rearrange = s.model().connected
         && window.zoomed_block_id.is_none()
-        && layers::visible_panes(window) > 1
-    {
+        && layers::visible_panes(window) > 1;
+    let move_layer = can_drag_floating_layer(s, window, block);
+    let h = if rearrange {
         let drag_id = block.to_owned();
         h.cursor(Cursor::Grab)
             .on_drag(move |s: &mut Workspace, g, tx| {
                 pane_rearrange::handle_drag(s, &drag_id, g, tx);
             })
+    } else if move_layer {
+        let drag_id = block.to_owned();
+        h.cursor(Cursor::Move)
+            .on_drag(move |s: &mut Workspace, g, tx| {
+                handle_layer_drag(s, &drag_id, LayerDragKind::Move, g, tx);
+            })
     } else {
         h
     };
-    // On floating panes the free space beside the title still moves the whole layer.
+    // When the title rearranges panes, reserve a handle for moving the layer.
+    const MOVE_HANDLE: f32 = 24.;
     let mut spacer = el().grow(1.).h_full();
-    if can_drag_floating_layer(s, window, block) {
+    if rearrange && move_layer {
         let drag_id = block.to_owned();
         let click_id = block.to_owned();
         spacer = spacer
+            .key(format!("layer-move-handle:{block}"))
+            .min_w(MOVE_HANDLE)
             .cursor(Cursor::Move)
             .preserve_focus_on_press(true)
             .on_press_tx(move |s: &mut Workspace, tx| focus_header(s, &click_id, tx))
@@ -313,7 +323,13 @@ fn header(
         chip.is_some(),
         strip.as_ref().map(|_| label.as_str()),
     );
-    let h = if pane_header::glyph_fits(width, lead, pane_header::buttons(width), extras) {
+    let reserved = if rearrange && move_layer {
+        MOVE_HANDLE
+    } else {
+        0.
+    };
+    let h = if pane_header::glyph_fits(width - reserved, lead, pane_header::buttons(width), extras)
+    {
         let icons = tab_icons::icons_of(
             &[PaneProgram::of(s.model(), block)],
             s.settings.interface.tab_icon_count.min(1),

@@ -117,6 +117,25 @@ impl Workspace {
         }
     }
 
+    pub(super) fn balance_splits(&mut self) {
+        let model = self.model();
+        let (Some(window), Some(scope)) = (model.window(), self.layout_scope()) else {
+            return;
+        };
+        let Some(edits) = Request::balance(scope, window) else {
+            self.notify(Unavailable::Stale.message());
+            return;
+        };
+        if edits.is_empty() {
+            return;
+        }
+        if let Some(reason) = edits.iter().find_map(|edit| edit.validate(model).err()) {
+            self.notify(reason.message());
+        } else {
+            self.send(self.active, HostCommand::Balance(edits));
+        }
+    }
+
     pub(super) fn move_focused_pane_to_tab(&mut self, id: Option<&str>, tx: &mut Tx) {
         let Some(source) = self.focused_layout_pane() else {
             return;

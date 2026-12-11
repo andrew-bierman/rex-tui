@@ -172,7 +172,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         Some(_) => dialogs::dialog(s, viewport),
         None => None,
     };
-    root = root.children(open);
+    root = root.child(open.unwrap_or_else(|| popups::overlay().paint_order(-1)));
     let mut window = el()
         .key("window")
         .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
