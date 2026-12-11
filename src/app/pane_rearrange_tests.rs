@@ -11,7 +11,7 @@ use rex_rune::{
     connection::{HostCommand, HostModel},
     settings::{PaneDensity, PaneHeader, interface::ToolbarBehavior},
 };
-use rune::{ElementInfo, Key, Runtime};
+use rune::{ElementInfo, Key, Runtime, motion_gate::Run};
 use serde_json::json;
 
 fn two_panes() -> (Workspace, flume::Receiver<HostCommand>) {
@@ -213,10 +213,11 @@ fn header_click_menu_buttons_and_terminal_selection_keep_their_inputs() {
 }
 
 #[test]
-fn commands_opens_inside_the_existing_overlay_at_full_parent_opacity() {
+fn commands_fades_above_the_workspace_on_open_and_close() {
     let (ws, _) = two_panes();
-    let mut rt = drawn(ws);
-    let idle = element(&rt, "overlay").expect("mounted overlay");
+    let mut run = Run::new(drawn(ws), 60.);
+    let rt = &mut run.rt;
+    let idle = element(rt, "overlay").expect("mounted overlay");
     assert_eq!(idle.opacity, 1.);
     rt.update(|ws, tx| {
         assert!(crate::app::actions::run(
@@ -227,13 +228,44 @@ fn commands_opens_inside_the_existing_overlay_at_full_parent_opacity() {
         ));
     });
     rt.frame(1. / 60.);
-    let open = element(&rt, "overlay").expect("open overlay");
+    let open = element(rt, "overlay").expect("open overlay");
     assert_eq!(open.path, idle.path);
     assert_eq!(
         open.opacity, 1.,
         "the blur must see the workspace during the popup fade"
     );
-    assert!(element(&rt, "menu-surface").is_some());
+    let surface = element(rt, "menu-surface").expect("open Commands surface");
+    let pane = element(rt, "pane:block:a").expect("workspace pane");
+    tick(rt);
+
+    run.act("dismiss Commands", |rt| {
+        rt.key(rune::KeyEvent {
+            key: Key::Escape,
+            mods: rune::Mods::default(),
+        })
+    });
+    let exit = run
+        .rt
+        .elements()
+        .into_iter()
+        .find(|e| e.path == surface.path)
+        .expect("Commands surface fading out");
+    assert!(exit.exiting && exit.opacity > 0. && exit.opacity < 1.);
+    let rank = |path: &str| {
+        run.rec
+            .tracks
+            .iter()
+            .find(|t| t.path == path)
+            .and_then(|t| t.paint_at(0))
+            .expect("recorded paint")
+            .rank
+    };
+    assert!(
+        rank(&exit.path) > rank(&pane.path),
+        "dismissal must stay above the pane"
+    );
+    let idle = element(&run.rt, "overlay").expect("overlay still mounted");
+    assert_eq!(&idle.rect[2..], &[0., 0.]);
 }
 
 #[test]

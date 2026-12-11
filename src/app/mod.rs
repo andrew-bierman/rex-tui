@@ -68,7 +68,7 @@ mod widgets;
 mod workspace;
 
 use rex_rune::{connection::Options, settings::Settings};
-use rune::{AppSpec, Cursor, Cx, El, Tx, WindowEdge, col, el, row};
+use rune::{AppSpec, Cursor, Cx, El, Spring, Tx, WindowEdge, col, el, row};
 use std::time::Duration;
 use theme::*;
 use workspace::Workspace;
@@ -172,7 +172,13 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         Some(_) => dialogs::dialog(s, viewport),
         None => None,
     };
-    root = root.child(open.unwrap_or_else(|| popups::overlay().paint_order(-1)));
+    root = root.child(open.unwrap_or_else(|| {
+        // Keep exiting surfaces above the workspace while the empty layer lets hits through.
+        popups::overlay()
+            .absolute(0., 0.)
+            .size(0., 0.)
+            .motion(Spring::NONE)
+    }));
     let mut window = el()
         .key("window")
         .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
