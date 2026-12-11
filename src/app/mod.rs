@@ -58,6 +58,7 @@ mod tabs;
 mod term;
 mod terminal_page;
 mod theme;
+mod theme_catalog;
 mod title_row;
 mod titles;
 mod toolbar;

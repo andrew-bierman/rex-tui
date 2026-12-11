@@ -129,6 +129,10 @@ def main():
         shutil.copytree(root / "vendor/rune/crates/rune/assets", licenses / "rune-assets", ignore=shutil.ignore_patterns("*.ttf", "*.otf", "*.png", "*.svg"))
         shutil.copy2(root / "vendor/rune/LICENSE", licenses / "Rune-LICENSE")
         shutil.copytree(root / "resources/fonts", licenses / "symbols-nerd-font", ignore=shutil.ignore_patterns("*.ttf"))
+        theme_licenses = licenses / "catppuccin"
+        theme_licenses.mkdir()
+        for filename in ("Catppuccin-LICENSE", "README.md"):
+            shutil.copy2(root / "resources/themes" / filename, theme_licenses / filename)
         # Ghostty is fetched by the build script, rather than appearing in Cargo metadata.
         shutil.copy2(root / "resources/icons/README.md", licenses / "ICON-PROVENANCE.md")
         (licenses / "dependencies.json").write_text(json.dumps(index, indent=2) + "\n")

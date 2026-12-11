@@ -1,5 +1,4 @@
-//! Terminal colour themes this client can declare: the built-in ones paired with the chrome
-//! palettes, and Ghostty theme files from the user's own install.
+//! Terminal colour themes this client can declare, from built-in palettes and Ghostty files.
 //!
 //! A theme reaches the terminal only through the server (`terminal.set_theme`), which applies
 //! the owner's declaration and sends it back on the block's stream; the client never recolours
@@ -18,6 +17,7 @@ use std::{
     collections::HashSet,
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 /// Midnight's background: the navy the Midnight chrome is drawn in.
@@ -43,12 +43,11 @@ pub struct TerminalTheme {
     pub scheme: Option<&'static str>,
 }
 
-/// A terminal theme that ships with the client, paired with a chrome palette.
+/// A terminal theme that ships with the client.
 pub struct Builtin {
     /// Its id in the `terminal_theme` setting, after [`BUILTIN_PREFIX`].
     pub id: &'static str,
     pub name: &'static str,
-    pub chrome: ChromeTheme,
     pub theme: fn() -> TerminalTheme,
 }
 
@@ -59,26 +58,32 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin {
         id: "midnight",
         name: "Midnight",
-        chrome: ChromeTheme::Midnight,
         theme: TerminalTheme::midnight,
     },
     Builtin {
         id: "rose-pine",
         name: "Rosé Pine",
-        chrome: ChromeTheme::RosePine,
         theme: TerminalTheme::rose_pine,
     },
     Builtin {
         id: "rose-pine-moon",
         name: "Rosé Pine Moon",
-        chrome: ChromeTheme::RosePineMoon,
         theme: TerminalTheme::rose_pine_moon,
     },
     Builtin {
         id: "gruvbox-dark",
         name: "Gruvbox Dark",
-        chrome: ChromeTheme::GruvboxDark,
         theme: TerminalTheme::gruvbox_dark,
+    },
+    Builtin {
+        id: "catppuccin-latte",
+        name: "Catppuccin Latte",
+        theme: TerminalTheme::catppuccin_latte,
+    },
+    Builtin {
+        id: "catppuccin-mocha",
+        name: "Catppuccin Mocha",
+        theme: TerminalTheme::catppuccin_mocha,
     },
 ];
 
@@ -90,10 +95,13 @@ pub fn builtin(id: &str) -> Option<&'static Builtin> {
 
 /// The built-in theme paired with `chrome`: its background is the chrome's ground.
 pub fn paired(chrome: ChromeTheme) -> &'static Builtin {
-    BUILTINS
-        .iter()
-        .find(|b| b.chrome == chrome)
-        .expect("every chrome palette has a paired theme")
+    let id = match chrome {
+        ChromeTheme::Midnight => "rex/midnight",
+        ChromeTheme::RosePine => "rex/rose-pine",
+        ChromeTheme::RosePineMoon => "rex/rose-pine-moon",
+        ChromeTheme::GruvboxDark => "rex/gruvbox-dark",
+    };
+    builtin(id).expect("every chrome palette has a paired theme")
 }
 
 impl TerminalTheme {
@@ -142,6 +150,28 @@ impl TerminalTheme {
         }
     }
 
+    fn catppuccin_latte() -> Self {
+        Self::bundled(
+            "Catppuccin Latte",
+            include_str!("../resources/themes/catppuccin-latte.conf"),
+            "light",
+        )
+    }
+
+    fn catppuccin_mocha() -> Self {
+        Self::bundled(
+            "Catppuccin Mocha",
+            include_str!("../resources/themes/catppuccin-mocha.conf"),
+            "dark",
+        )
+    }
+
+    fn bundled(name: &str, text: &str, scheme: &'static str) -> Self {
+        let mut theme = Self::parse(name, text).expect("bundled theme has valid colours");
+        theme.scheme = Some(scheme);
+        theme
+    }
+
     /// A dark theme with every colour: foreground, cursor, cursor text, selection background
     /// and selection foreground, then palette colours 0–15.
     fn full(
@@ -165,7 +195,6 @@ impl TerminalTheme {
     /// stays Rex's built-in one.
     pub fn parse(name: &str, text: &str) -> Result<Self> {
         let mut theme = Self::default();
-        let mut known = false;
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -180,7 +209,6 @@ impl TerminalTheme {
                 .unwrap_or(value);
             let slot = match key.trim() {
                 "palette" => {
-                    known = true;
                     if let Some((index, color)) = value.split_once('=')
                         && let (Ok(index), Some(color)) =
                             (index.trim().parse::<u8>(), parse_hex(color.trim()))
@@ -198,12 +226,14 @@ impl TerminalTheme {
                 "selection-foreground" => &mut theme.selection_foreground,
                 _ => continue,
             };
-            known = true;
             if let Some(color) = parse_hex(value) {
                 *slot = Some(color);
             }
         }
-        ensure!(known, "“{name}” is not a Ghostty theme");
+        ensure!(
+            theme != Self::default(),
+            "“{name}” has no supported colours"
+        );
         theme.palette.sort_unstable_by_key(|&(i, _)| i);
         Ok(theme)
     }
@@ -235,6 +265,92 @@ impl TerminalTheme {
     }
 }
 
+/// Projected colours for a swatch. These defaults never enter `TerminalTheme::args`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemePreview {
+    pub background: u32,
+    pub foreground: u32,
+    pub selection_background: u32,
+    pub selection_foreground: u32,
+    pub cursor: u32,
+    pub cursor_text: u32,
+    pub ansi: [u32; 8],
+    pub representative: bool,
+}
+
+impl ThemePreview {
+    pub fn new(
+        theme: Option<&TerminalTheme>,
+        background: u32,
+        foreground: u32,
+        selection: u32,
+    ) -> Self {
+        static ANSI: OnceLock<[u32; 8]> = OnceLock::new();
+        let mut ansi = *ANSI.get_or_init(|| {
+            let default = ghostty_vt::style::Palette::default();
+            std::array::from_fn(|i| crate::terminal::rgb(default.0[i]))
+        });
+        let representative = theme.is_none();
+        let empty = TerminalTheme::default();
+        let theme = theme.unwrap_or(&empty);
+        for &(index, color) in &theme.palette {
+            if let Some(slot) = ansi.get_mut(usize::from(index)) {
+                *slot = color;
+            }
+        }
+        let background = theme.background.unwrap_or(background);
+        let foreground = theme
+            .foreground
+            .unwrap_or_else(|| preview_ink(background, foreground));
+        let cursor = theme
+            .cursor
+            .unwrap_or_else(|| preview_ink(background, foreground));
+        let selection_background = theme.selection_background.unwrap_or(selection);
+        Self {
+            background,
+            foreground,
+            selection_background,
+            selection_foreground: theme
+                .selection_foreground
+                .unwrap_or_else(|| preview_ink(selection_background, foreground)),
+            cursor,
+            cursor_text: theme
+                .cursor_text
+                .unwrap_or_else(|| preview_ink(cursor, background)),
+            ansi,
+            representative,
+        }
+    }
+
+    pub fn dots(self) -> [u32; 4] {
+        let [a, b, c, d, ..] = self.ansi;
+        [a, b, c, d]
+    }
+}
+
+/// Retain the preferred default ink when it meets a 4.5:1 contrast ratio.
+fn preview_ink(background: u32, preferred: u32) -> u32 {
+    let luminance = |color: u32| {
+        let linear = |shift: u32| {
+            let channel = f64::from((color >> shift) & 0xff) / 255.;
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+    };
+    let (bg, ink) = (luminance(background) + 0.05, luminance(preferred) + 0.05);
+    if bg.max(ink) / bg.min(ink) >= 4.5 {
+        preferred
+    } else if bg >= 0.225 {
+        0x000000
+    } else {
+        0xffffff
+    }
+}
+
 /// Whether a colour reads as light: perceived brightness above half.
 pub fn is_light(color: u32) -> bool {
     let (r, g, b) = ((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
@@ -242,6 +358,7 @@ pub fn is_light(color: u32) -> bool {
 }
 
 /// Where Ghostty themes are found, in Ghostty's order: the user's own, then Ghostty's.
+#[derive(Clone)]
 pub struct ThemeDirs {
     pub user: Option<PathBuf>,
     pub system: Vec<PathBuf>,
@@ -277,17 +394,23 @@ impl ThemeDirs {
         Self { user, system }
     }
 
-    fn all(&self) -> impl Iterator<Item = (&Path, bool)> {
-        let user = self.user.iter().map(|dir| (dir.as_path(), true));
-        user.chain(self.system.iter().map(|dir| (dir.as_path(), false)))
+    fn all(&self) -> impl Iterator<Item = (&Path, ThemeSource)> {
+        let user = self
+            .user
+            .iter()
+            .map(|dir| (dir.as_path(), ThemeSource::Custom));
+        user.chain(
+            self.system
+                .iter()
+                .map(|dir| (dir.as_path(), ThemeSource::Ghostty)),
+        )
     }
 
-    /// Every readable theme, a name found twice taking the first directory's file, sorted
-    /// by name regardless of case.
+    /// First usable file per exact name, sorted by source and case-insensitive name.
     pub fn list(&self) -> Vec<ThemeInfo> {
         let mut seen = HashSet::new();
         let mut themes = Vec::new();
-        for (dir, custom) in self.all() {
+        for (dir, source) in self.all() {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 continue;
             };
@@ -295,35 +418,34 @@ impl ThemeDirs {
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
-                if !valid_name(&name) || seen.contains(&name) {
+                if seen.contains(&name) {
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(entry.path()) else {
-                    continue;
-                };
-                if let Ok(theme) = TerminalTheme::parse(&name, &text) {
+                if let Some(theme) = read_candidate(&name, &entry.path()) {
                     seen.insert(name.clone());
-                    themes.push(ThemeInfo {
-                        light: theme.background.is_some_and(is_light),
-                        name,
-                        custom,
-                    });
+                    let choice = TerminalThemeChoice::Named(name.clone());
+                    themes.push(ThemeInfo::new(choice, name, source, Some(theme)));
                 }
             }
         }
-        themes.sort_by_cached_key(|t| t.name.to_lowercase());
+        themes.sort_unstable_by(|a, b| {
+            (&a.source, &a.search_name, &a.name).cmp(&(&b.source, &b.search_name, &b.name))
+        });
         themes
     }
 
-    /// Ghostty's theme by name, from the first directory that has it.
+    /// Ghostty's theme by exact file name, from the first directory with a usable palette.
     pub fn load(&self, name: &str) -> Result<TerminalTheme> {
         ensure!(valid_name(name), "“{name}” is not a theme name");
         for (dir, _) in self.all() {
-            if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
-                return TerminalTheme::parse(name, &text);
+            if let Ok(entries) = std::fs::read_dir(dir)
+                && let Some(entry) = entries.flatten().find(|entry| entry.file_name() == name)
+                && let Some(theme) = read_candidate(name, &entry.path())
+            {
+                return Ok(theme);
             }
         }
-        bail!("Theme “{name}” not found")
+        bail!("Theme “{name}” has no readable palette")
     }
 
     /// The theme a setting declares under `chrome`: none for Follow server, no colours for
@@ -343,15 +465,126 @@ impl ThemeDirs {
             }),
         })
     }
+
+    /// Resolve the row that was shown. A changed local palette needs another explicit choice.
+    pub fn recheck(
+        &self,
+        preview: &ThemeInfo,
+        chrome: ChromeTheme,
+    ) -> Result<Option<TerminalTheme>> {
+        let resolved = self.resolve(&preview.choice, chrome)?;
+        if matches!(preview.source, ThemeSource::Custom | ThemeSource::Ghostty) {
+            ensure!(
+                resolved == preview.theme,
+                "Theme “{}” changed on disk. Choose again.",
+                preview.name
+            );
+        }
+        Ok(resolved)
+    }
+}
+
+fn read_candidate(name: &str, path: &Path) -> Option<TerminalTheme> {
+    if !valid_name(name) || !path.metadata().ok()?.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    TerminalTheme::parse(name, &text).ok()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ThemeSource {
+    Default,
+    Builtin,
+    Custom,
+    Ghostty,
+}
+
+impl ThemeSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Builtin => "Built-in",
+            Self::Custom => "Custom",
+            Self::Ghostty => "Ghostty",
+        }
+    }
 }
 
 /// One theme the picker offers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeInfo {
+    pub choice: TerminalThemeChoice,
     pub name: String,
-    pub light: bool,
-    /// Found in the user's own theme directory.
-    pub custom: bool,
+    pub source: ThemeSource,
+    /// Follow chrome resolves against the current chrome when displayed or committed.
+    pub theme: Option<TerminalTheme>,
+    search_name: String,
+}
+
+impl ThemeInfo {
+    fn new(
+        choice: TerminalThemeChoice,
+        name: impl Into<String>,
+        source: ThemeSource,
+        theme: Option<TerminalTheme>,
+    ) -> Self {
+        let name = name.into();
+        let search_name = name.to_lowercase();
+        Self {
+            choice,
+            name,
+            source,
+            theme,
+            search_name,
+        }
+    }
+
+    pub fn matches(&self, lower: &str) -> bool {
+        self.search_name.contains(lower)
+    }
+}
+
+/// The same ordered choices are available to every theme picker.
+#[derive(Debug)]
+pub struct ThemeCatalog {
+    bundled: Vec<ThemeInfo>,
+    local: Vec<ThemeInfo>,
+}
+
+impl Default for ThemeCatalog {
+    fn default() -> Self {
+        use TerminalThemeChoice::{FollowChrome, FollowServer, Named, RexDefault};
+        use ThemeSource::{Builtin, Default};
+        let mut bundled = vec![
+            ThemeInfo::new(FollowServer, "Follow server", Default, None),
+            ThemeInfo::new(
+                RexDefault,
+                "Rex default colours",
+                Default,
+                Some(TerminalTheme::default()),
+            ),
+            ThemeInfo::new(FollowChrome, "Follow chrome", Default, None),
+        ];
+        bundled.extend(BUILTINS.iter().map(|b| {
+            let choice = Named(format!("{BUILTIN_PREFIX}{}", b.id));
+            ThemeInfo::new(choice, b.name, Builtin, Some((b.theme)()))
+        }));
+        Self {
+            bundled,
+            local: Vec::new(),
+        }
+    }
+}
+
+impl ThemeCatalog {
+    pub fn entries(&self) -> impl Iterator<Item = &ThemeInfo> {
+        self.bundled.iter().chain(&self.local)
+    }
+
+    pub fn replace_local(&mut self, local: Vec<ThemeInfo>) {
+        self.local = local;
+    }
 }
 
 /// A file name in a theme directory: never a path that leaves it.
@@ -454,12 +687,14 @@ selection-foreground = #1e1e2e
         assert_eq!(theme.palette, [(3, 0x010203)], "later lines win");
         assert_eq!(theme.cursor, None, "unreadable colours keep the default");
         assert!(TerminalTheme::parse("x", "font-size = 13\n").is_err());
+        assert!(TerminalTheme::parse("x", "foreground = red\npalette = 256=#abc").is_err());
         assert_eq!(parse_hex("#abc"), Some(0xaabbcc));
     }
 
     #[test]
     fn a_users_theme_overrides_ghosttys_and_names_never_leave_the_directory() {
-        let root = std::env::temp_dir().join(format!("rex-rune-themes-{}", std::process::id()));
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
         let (user, system) = (root.join("user"), root.join("system"));
         std::fs::create_dir_all(&user).unwrap();
         std::fs::create_dir_all(&system).unwrap();
@@ -474,19 +709,16 @@ selection-foreground = #1e1e2e
         };
 
         assert_eq!(dirs.load("Shared").unwrap().background, Some(0xffffff));
+        let list = dirs.list();
+        let by_source: Vec<_> = list
+            .iter()
+            .map(|row| (row.name.as_str(), row.source))
+            .collect();
         assert_eq!(
-            dirs.list(),
+            by_source,
             [
-                ThemeInfo {
-                    name: "only system".into(),
-                    light: false,
-                    custom: false
-                },
-                ThemeInfo {
-                    name: "Shared".into(),
-                    light: true,
-                    custom: true
-                },
+                ("Shared", ThemeSource::Custom),
+                ("only system", ThemeSource::Ghostty)
             ]
         );
         assert!(dirs.load("../outside").is_err());
@@ -510,7 +742,117 @@ selection-foreground = #1e1e2e
             dirs(&TerminalThemeChoice::RexDefault).unwrap(),
             Some(TerminalTheme::default())
         );
-        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn scan_and_commit_use_the_first_usable_exact_name_in_source_order() {
+        let folder = tempfile::tempdir().unwrap();
+        let user = folder.path().join("user");
+        let system = folder.path().join("system");
+        let extra = folder.path().join("extra");
+        for dir in [&user, &system, &extra] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(user.join("shared"), [0xff]).unwrap();
+        std::fs::write(user.join("Paper"), "palette = 256=#123").unwrap();
+        std::fs::create_dir(user.join("ANSI only")).unwrap();
+        std::fs::write(user.join("zebra"), "selection-foreground = #abcdef").unwrap();
+        std::fs::write(system.join("Shared"), "background = #fefefe").unwrap();
+        std::fs::write(system.join("Paper"), "foreground = #123456").unwrap();
+        std::fs::write(system.join("ANSI only"), "palette = 5=#234").unwrap();
+        std::fs::write(extra.join("shared"), "background = #222222").unwrap();
+        let dirs = ThemeDirs {
+            user: Some(user.clone()),
+            system: vec![system, extra],
+        };
+
+        let found = dirs.list();
+        let names: Vec<_> = found.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["zebra", "ANSI only", "Paper", "Shared", "shared"]);
+        for row in &found {
+            assert_eq!(dirs.load(&row.name).ok().as_ref(), row.theme.as_ref());
+            assert!(dirs.recheck(row, ChromeTheme::Midnight).is_ok());
+            assert!(row.matches(&row.name.to_lowercase()));
+        }
+        assert!(dirs.load("SHARED").is_err());
+        assert_eq!(dirs.load("ANSI only").unwrap().palette, [(5, 0x223344)]);
+
+        // The now-valid higher-priority candidate changes the chosen palette.
+        std::fs::write(user.join("Paper"), "foreground = #000000").unwrap();
+        let paper = found.iter().find(|row| row.name == "Paper").unwrap();
+        let error = dirs.recheck(paper, ChromeTheme::Midnight).unwrap_err();
+        assert!(error.to_string().contains("changed on disk"));
+    }
+
+    #[test]
+    fn preview_fills_sparse_channels_without_changing_the_declaration() {
+        let theme = TerminalTheme::parse(
+            "partial",
+            "background = #ffffff\nselection-background = #000000\npalette = 1=#aabbcc",
+        )
+        .unwrap();
+        let preview = ThemePreview::new(Some(&theme), 0x171719, 0xeeeeee, 0x223344);
+        let ansi = ghostty_vt::style::Palette::default();
+        let default_ansi = |i: usize| crate::terminal::rgb(ansi.0[i]);
+        assert_eq!(
+            preview.dots(),
+            [default_ansi(0), 0xaabbcc, default_ansi(2), default_ansi(3)]
+        );
+        assert_eq!(preview.ansi[7], default_ansi(7));
+        assert_eq!((preview.background, preview.foreground), (0xffffff, 0));
+        assert_eq!(
+            (preview.selection_background, preview.selection_foreground),
+            (0, 0xffffff)
+        );
+        assert_eq!((preview.cursor, preview.cursor_text), (0, 0xffffff));
+        assert!(!preview.representative);
+        assert!(ThemePreview::new(None, 0x171719, 0xeeeeee, 0x223344).representative);
+        assert_eq!(
+            args(&theme),
+            json!({"background":"#ffffff","palette":["1=#aabbcc"]})
+        );
+    }
+
+    #[test]
+    fn builtins_include_the_curated_pair_with_explicit_schemes() {
+        let dirs = ThemeDirs {
+            user: None,
+            system: Vec::new(),
+        };
+        let catalog = ThemeCatalog::default();
+        let names: Vec<_> = catalog.entries().map(|row| row.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Follow server",
+                "Rex default colours",
+                "Follow chrome",
+                "Midnight",
+                "Rosé Pine",
+                "Rosé Pine Moon",
+                "Gruvbox Dark",
+                "Catppuccin Latte",
+                "Catppuccin Mocha",
+            ]
+        );
+        for (id, scheme, background, selection) in [
+            ("rex/catppuccin-latte", "light", 0xeff1f5, 0xd8dae1),
+            ("rex/catppuccin-mocha", "dark", 0x1e1e2e, 0x353749),
+        ] {
+            let choice = TerminalThemeChoice::Named(id.into());
+            let row = catalog.entries().find(|row| row.choice == choice).unwrap();
+            assert_eq!(row.source, ThemeSource::Builtin);
+            assert!(row.matches("catppuccin"));
+            let theme = dirs
+                .resolve(&choice, ChromeTheme::Midnight)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.theme.as_ref(), Some(&theme));
+            assert_eq!(theme.scheme, Some(scheme));
+            assert_eq!(theme.background, Some(background));
+            assert_eq!(theme.selection_background, Some(selection));
+            assert_eq!(theme.palette.len(), 16);
+        }
     }
 
     #[test]

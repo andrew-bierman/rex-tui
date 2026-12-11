@@ -2017,8 +2017,8 @@ fn settings_sections_and_their_forms_return_to_settings() {
 
 #[test]
 fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
-    let root = std::env::temp_dir().join(format!("rex-rune-picker-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
     std::fs::write(
         root.join("Rex Test Mocha"),
         "background = #1e1e2e\nforeground = #cdd6f4\npalette = 1=#f38ba8\n",
@@ -2027,7 +2027,7 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
     std::fs::write(root.join("Paper"), "background = #f2eede\n").unwrap();
     let mut ws = workspace_hosts(2);
     ws.theme_dirs = ThemeDirs {
-        user: Some(root.clone()),
+        user: Some(root.to_owned()),
         system: vec![],
     };
     let hosts = [capture_host(&mut ws, 0), capture_host(&mut ws, 1)];
@@ -2053,15 +2053,17 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
     assert_eq!(
         rows(&rt.state),
         [
-            row("Follow server", "Server", true),
-            row("Rex default colours", "Server", false),
-            row("Follow chrome", "Built in", false),
-            row("Midnight", "Built in", false),
-            row("Rosé Pine", "Built in", false),
-            row("Rosé Pine Moon", "Built in", false),
-            row("Gruvbox Dark", "Built in", false),
-            row("Rex Test Mocha", "Dark", false),
-            row("Paper", "Light", false),
+            row("Follow server", "Default", true),
+            row("Rex default colours", "Default", false),
+            row("Follow chrome", "Default", false),
+            row("Midnight", "Built-in", false),
+            row("Rosé Pine", "Built-in", false),
+            row("Rosé Pine Moon", "Built-in", false),
+            row("Gruvbox Dark", "Built-in", false),
+            row("Catppuccin Latte", "Built-in", false),
+            row("Catppuccin Mocha", "Built-in", false),
+            row("Paper", "Custom", false),
+            row("Rex Test Mocha", "Custom", false),
         ]
     );
     press(&mut rt, Key::Escape);
@@ -2076,10 +2078,30 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
 
     click(&mut rt, "terminal-theme");
     rt.update(|s, _| {
-        s.panel.as_mut().unwrap().inputs[0] = rune::TextEdit::new("mocha");
+        s.panel.as_mut().unwrap().inputs[0] = rune::TextEdit::new("test mocha");
         s.query_changed();
     });
-    assert_eq!(rows(&rt.state), [row("Rex Test Mocha", "Dark", false)]);
+    assert_eq!(rows(&rt.state), [row("Rex Test Mocha", "Custom", false)]);
+    let previewed = rt
+        .state
+        .theme_scan
+        .catalog
+        .entries()
+        .find(|row| row.name == "Rex Test Mocha")
+        .unwrap();
+    assert_eq!(rt.state.theme_preview(previewed).dots()[1], 0xf38ba8);
+    std::fs::write(
+        root.join("Rex Test Mocha"),
+        "background = #1e1e2e\nforeground = #123456\n",
+    )
+    .unwrap();
+    press(&mut rt, Key::Enter);
+    let panel = rt.state.panel.as_ref().unwrap();
+    assert!(matches!(panel.kind, PanelKind::Themes));
+    assert!(panel.error.as_deref().unwrap().contains("changed on disk"));
+    assert!(hosts.iter().all(|h| h.is_empty()));
+    assert!(rt.state.term_theme.is_none());
+
     press(&mut rt, Key::Enter);
     assert!(
         matches!(
@@ -2090,6 +2112,7 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
     );
     let theme = rt.state.term_theme.clone().expect("a declared theme");
     assert_eq!(theme.background, Some(0x1e1e2e));
+    assert_eq!(theme.foreground, Some(0x123456));
     let declared = |host: &flume::Receiver<HostCommand>| {
         host.try_iter()
             .filter_map(|c| match c {
@@ -2121,8 +2144,6 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
         assert_eq!(declared(host), [None], "Follow server stops declaring");
     }
     assert_eq!(rt.state.term_theme, None);
-    std::fs::remove_file(&rt.state.settings_path).ok();
-    std::fs::remove_dir_all(root).ok();
 }
 
 #[test]

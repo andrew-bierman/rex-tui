@@ -10,6 +10,7 @@ sources = [
     "Cargo.lock",
     "src/**/*",
     "resources/icons/256x256/apps/dev.shuv.rex-rune.png",
+    "resources/themes/*.conf",
     "vendor/rune/crates/{rune,rune-motion,rune-staging,rune-taffy,procwatch}/Cargo.toml",
     "vendor/rune/crates/{rune,rune-motion,rune-staging,rune-taffy,procwatch}/src/**/*",
     "vendor/rune/crates/rune/assets/**/*",

@@ -6,6 +6,7 @@ use super::{
     panel::*,
     term::{Term, TermColors},
     theme::{palette_of, set_palette},
+    theme_catalog::ThemeScan,
     widgets::ScrollFx,
 };
 use rex_rune::{
@@ -15,7 +16,7 @@ use rex_rune::{
         ChromeTheme, Host, NoticePosition, Settings, TerminalThemeChoice, terminal::OptionSides,
         validate_host,
     },
-    terminal_theme::{TerminalTheme, ThemeDirs, ThemeInfo, paired},
+    terminal_theme::{TerminalTheme, ThemeDirs, paired},
 };
 use rexrs::api::terminal::SetTheme;
 use rune::{AppHandle, TextEdit, Tx};
@@ -204,8 +205,7 @@ pub struct Workspace {
     pub term_theme: Option<TerminalTheme>,
     /// Where Ghostty themes are read from.
     pub theme_dirs: ThemeDirs,
-    /// The Ghostty themes the theme picker lists, read when it opens.
-    pub themes: Vec<ThemeInfo>,
+    pub theme_scan: ThemeScan,
     pub updates: super::updates::Updates,
     pub restart: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
     /// What this launch's downloads have told the person, and what finished rows may offer.
@@ -369,7 +369,7 @@ impl Workspace {
             discovery: Default::default(),
             term_theme,
             theme_dirs,
-            themes: Vec::new(),
+            theme_scan: Default::default(),
             updates: Default::default(),
             restart: Default::default(),
             downloads: Default::default(),
@@ -1308,14 +1308,19 @@ impl Workspace {
     /// it; chrome palettes leave it alone from then on. Nothing changes when the theme can't
     /// be read.
     pub fn apply_theme(&mut self, choice: TerminalThemeChoice) -> anyhow::Result<()> {
-        self.term_theme = self
+        let theme = self
             .theme_dirs
             .resolve(&choice, self.settings.chrome_theme)?;
+        self.apply_resolved_theme(choice, theme);
+        Ok(())
+    }
+
+    fn apply_resolved_theme(&mut self, choice: TerminalThemeChoice, theme: Option<TerminalTheme>) {
+        self.term_theme = theme;
         self.settings.terminal_theme = choice;
         self.settings.terminal_theme_chosen = true;
         self.save();
         self.declare_theme();
-        Ok(())
     }
 
     /// Draw the chrome in `chrome` from now on, at once. Under Follow chrome its paired
@@ -1455,6 +1460,7 @@ impl Workspace {
             && !matches!(
                 action,
                 Intent::Theme(_)
+                    | Intent::PreviewedTheme(_)
                     | Intent::Chrome(_)
                     | Intent::Choose(_)
                     | Intent::Shortcuts(_)
@@ -1502,13 +1508,11 @@ impl Workspace {
             }
             Intent::RetryHost(host) => self.send(host, HostCommand::Reconnect),
             Intent::ChooseTheme => {
-                self.themes = self.theme_dirs.list();
+                self.scan_themes(false);
                 self.open_panel(PanelKind::Themes, "Terminal theme", &[("", "Filter themes…", "")]);
-                if let Some(current) = self.entries().iter().position(|e| e.current) {
-                    let panel = self.panel.as_mut().unwrap();
-                    panel.selected = current;
-                    panel.reveal = true;
-                }
+                let current = self.entries().iter().position(|e| e.current);
+                self.select_row(current.unwrap_or(0));
+                self.panel.as_mut().unwrap().reveal = current.is_some();
             }
             Intent::ChooseChrome => {
                 self.open_panel(PanelKind::Chromes, "Theme", &[]);
@@ -1531,6 +1535,25 @@ impl Workspace {
                 },
                 Err(error) => self.notify(format!("{error:#}")),
             },
+            Intent::PreviewedTheme(row) => {
+                match self.theme_dirs.recheck(&row, self.settings.chrome_theme) {
+                    Ok(theme) => {
+                        self.apply_resolved_theme(row.choice, theme);
+                        match self.settings_back() {
+                            Some(back) => self.panel = Some(back),
+                            None => self.close_panel(tx),
+                        }
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        if let Some(panel) = &mut self.panel {
+                            panel.error = Some(message.clone());
+                        }
+                        self.notify(message);
+                        self.scan_themes(true);
+                    }
+                }
+            }
             Intent::Fonts => self.open_fonts(super::font_picker::FontPurpose::Terminal),
             Intent::AddFallback => self.open_fonts(super::font_picker::FontPurpose::Fallback),
             Intent::Font(family) => self.pick_font(family, tx),

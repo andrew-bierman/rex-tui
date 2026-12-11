@@ -1,0 +1,136 @@
+//! The on-demand catalogue shared by the terminal theme pickers.
+use super::{panel::PanelKind, term::TermColors, theme::palette_of, workspace::Workspace};
+use rex_rune::{
+    settings::TerminalThemeChoice,
+    terminal_theme::{ThemeCatalog, ThemeInfo, ThemePreview, paired},
+};
+
+#[derive(Default)]
+pub struct ThemeScan {
+    pub catalog: ThemeCatalog,
+    generation: u64,
+    pending: Option<u64>,
+}
+
+impl ThemeScan {
+    fn begin(&mut self, refresh: bool) -> Option<u64> {
+        if self.pending.is_some() && !refresh {
+            return None;
+        }
+        self.generation += 1;
+        self.pending = Some(self.generation);
+        self.catalog.replace_local(Vec::new());
+        self.pending
+    }
+
+    fn complete(&mut self, generation: u64, local: Vec<ThemeInfo>) -> bool {
+        if self.pending != Some(generation) {
+            return false;
+        }
+        self.catalog.replace_local(local);
+        self.pending = None;
+        true
+    }
+}
+
+impl Workspace {
+    /// Call on opening a picker. An open that overlaps a scan uses its completion.
+    /// Pass `refresh` after a stale choice to supersede even a pending scan.
+    pub(super) fn scan_themes(&mut self, refresh: bool) {
+        let Some(generation) = self.theme_scan.begin(refresh) else {
+            return;
+        };
+        #[cfg(not(test))]
+        {
+            let dirs = self.theme_dirs.clone();
+            let handle = self.handle.clone();
+            if let Err(error) =
+                std::thread::Builder::new()
+                    .name("rex-themes".into())
+                    .spawn(move || {
+                        let local = dirs.list();
+                        handle.update_if(move |s, _| s.themes_scanned(generation, local));
+                    })
+            {
+                self.themes_scanned(generation, Vec::new());
+                self.notify(format!("Could not scan terminal themes: {error}"));
+            }
+        }
+        #[cfg(test)]
+        self.themes_scanned(generation, self.theme_dirs.list());
+    }
+
+    fn themes_scanned(&mut self, generation: u64, local: Vec<ThemeInfo>) -> bool {
+        if !self.theme_scan.complete(generation, local) {
+            return false;
+        }
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|p| matches!(p.kind, PanelKind::Themes))
+        {
+            self.restore_row_selection();
+        }
+        true
+    }
+
+    pub(super) fn theme_preview(&self, row: &ThemeInfo) -> ThemePreview {
+        let chrome = self.settings.chrome_theme;
+        let current;
+        let theme = if row.choice == TerminalThemeChoice::FollowChrome {
+            current = (paired(chrome).theme)();
+            Some(&current)
+        } else {
+            row.theme.as_ref()
+        };
+        let palette = palette_of(chrome);
+        let defaults = TermColors::of(None, palette);
+        ThemePreview::new(
+            theme,
+            defaults.background,
+            palette.ink,
+            defaults.selection_bg,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rex_rune::terminal_theme::{ThemeDirs, ThemeSource};
+
+    #[test]
+    fn theme_scan_reuses_pending_work_and_ignores_old_completions() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = ThemeDirs {
+            user: Some(root.path().to_owned()),
+            system: vec![],
+        };
+        std::fs::write(root.path().join("Old"), "foreground = #ffffff").unwrap();
+        let mut scan = ThemeScan::default();
+        let first = scan.begin(false).unwrap();
+        assert!(scan.begin(false).is_none());
+        assert!(
+            scan.catalog
+                .entries()
+                .all(|row| row.source <= ThemeSource::Builtin)
+        );
+        let old = dirs.list();
+
+        std::fs::remove_file(root.path().join("Old")).unwrap();
+        std::fs::write(root.path().join("New"), "selection-foreground = #ffffff").unwrap();
+        let refresh = scan.begin(true).unwrap();
+        assert!(scan.complete(refresh, dirs.list()));
+        assert!(!scan.complete(first, old));
+        assert_eq!(scan.catalog.entries().last().unwrap().name, "New");
+
+        let reopened = scan.begin(false).unwrap();
+        assert_ne!(reopened, refresh);
+        assert!(
+            scan.catalog
+                .entries()
+                .all(|row| row.source <= ThemeSource::Builtin)
+        );
+        assert!(scan.complete(reopened, dirs.list()));
+    }
+}
