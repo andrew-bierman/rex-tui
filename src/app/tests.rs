@@ -2146,6 +2146,269 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
     assert_eq!(rt.state.term_theme, None);
 }
 
+fn report_appearance(rt: &mut Runtime<Workspace>, dark: bool) {
+    rt.set_system_dark(dark);
+    // Rune delivers the new element's layout report on the frame after it mounts.
+    for _ in 0..3 {
+        rt.frame(0.);
+    }
+}
+
+#[test]
+fn appearance_theme_starts_hosts_on_the_first_rune_value_and_tracks_transitions() {
+    use super::workspace::ThemeSlot;
+    use rex_rune::terminal_theme::TerminalTheme;
+
+    let mut original = workspace_hosts(2);
+    original.settings.terminal_theme = TerminalThemeChoice::FollowChrome;
+    original.settings.light_theme = Some(TerminalThemeChoice::Named("rex/rose-pine".into()));
+    original.settings.dark_theme = Some(TerminalThemeChoice::Named("rex/gruvbox-dark".into()));
+    original.settings.save(&original.settings_path).unwrap();
+    let mut ws = relaunch(&original);
+    assert!(!ws.hosts_started() && ws.hosts.is_empty());
+    let mut tx = rune::Tx::default();
+    assert!(!super::poll(&mut ws, 0., &mut tx));
+    assert!(!super::on_key(
+        &mut ws,
+        &KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default()
+        },
+        &mut tx,
+    ));
+    assert!(!super::on_ime(
+        &mut ws,
+        &rune::Ime::Commit("early".into()),
+        &mut tx
+    ));
+
+    let mut rt = Runtime::new(ws, view, (1024., 700.), Env::new(true, 1.));
+    report_appearance(&mut rt, false);
+    assert_eq!(rt.state.system_dark, Some(false));
+    assert!(rt.state.hosts_started());
+    let ids: Vec<_> = rt.state.hosts.iter().map(|host| host.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(
+        rt.state.declared_theme(),
+        Some(TerminalTheme::rose_pine().args())
+    );
+    assert_eq!(
+        rt.state.new_terminal(0)["block"]["options"]["theme"]["background"],
+        "#191724",
+        "explicit terminal creation uses the active appearance"
+    );
+    let hosts = [
+        capture_host(&mut rt.state, 0),
+        capture_host(&mut rt.state, 1),
+    ];
+    let chrome = rt.state.settings.chrome_theme;
+    for (dark, expected) in [
+        (true, vec![Some(TerminalTheme::gruvbox_dark().args())]),
+        (true, vec![]),
+        (false, vec![Some(TerminalTheme::rose_pine().args())]),
+    ] {
+        report_appearance(&mut rt, dark);
+        for host in &hosts {
+            assert_eq!(declared(host), expected);
+        }
+        assert_eq!(rt.state.settings.chrome_theme, chrome);
+        assert!(
+            rt.state
+                .hosts
+                .iter()
+                .map(|host| host.id)
+                .eq(ids.iter().copied())
+        );
+    }
+    rt.update(|s, _| {
+        s.apply_theme_slot(ThemeSlot::Dark, s.settings.light_theme.clone())
+            .unwrap()
+    });
+    report_appearance(&mut rt, true);
+    assert!(hosts.iter().all(|host| declared(host).is_empty()));
+    assert!(!rt.state.settings.terminal_theme_chosen);
+    assert_eq!(
+        rt.state.settings.terminal_theme,
+        TerminalThemeChoice::FollowChrome
+    );
+}
+
+#[test]
+fn appearance_theme_unavailable_choice_inherits_until_its_file_returns() {
+    use super::workspace::{ThemeSlot, ThemeSlotState};
+    use rex_rune::terminal_theme::TerminalTheme;
+
+    let mut ws = workspace();
+    let host = capture_host(&mut ws, 0);
+    let dir = ws.settings_path.parent().unwrap().to_path_buf();
+    ws.theme_dirs = ThemeDirs {
+        user: Some(dir.clone()),
+        system: vec![],
+    };
+    let missing = TerminalThemeChoice::Named("Missing Paper".into());
+    ws.settings.light_theme = Some(missing.clone());
+    ws.settings.terminal_theme = TerminalThemeChoice::Named("Missing Default".into());
+    ws.observe_system_appearance(true);
+    ws.observe_system_appearance(false);
+    assert_eq!(
+        ws.theme_slot_state(ThemeSlot::Light),
+        ThemeSlotState::Unavailable
+    );
+    assert_eq!(
+        ws.theme_slot_state(ThemeSlot::Default),
+        ThemeSlotState::Unavailable
+    );
+    assert_eq!(
+        ws.theme_slot_state(ThemeSlot::Dark),
+        ThemeSlotState::Inherited
+    );
+    assert_eq!(ws.declared_theme(), None);
+    assert!(declared(&host).is_empty());
+    ws.apply_theme(TerminalThemeChoice::FollowChrome).unwrap();
+    assert_eq!(ws.term_theme, Some(TerminalTheme::midnight()));
+    assert_eq!(declared(&host), [Some(TerminalTheme::midnight().args())]);
+    assert_eq!(
+        Settings::load(&ws.settings_path).unwrap().light_theme,
+        Some(missing)
+    );
+
+    std::fs::write(dir.join("Missing Paper"), "background = #f2eede\n").unwrap();
+    ws.observe_system_appearance(true);
+    ws.observe_system_appearance(false);
+    assert_eq!(
+        ws.theme_slot_state(ThemeSlot::Light),
+        ThemeSlotState::Available
+    );
+    assert_eq!(ws.term_theme.as_ref().unwrap().background, Some(0xf2eede));
+    assert_eq!(declared(&host), [ws.declared_theme()]);
+    ws.apply_theme_slot(ThemeSlot::Light, Some(TerminalThemeChoice::FollowServer))
+        .unwrap();
+    assert_eq!(
+        ws.theme_slot_state(ThemeSlot::Light),
+        ThemeSlotState::Available
+    );
+    assert_eq!(declared(&host), [None]);
+    ws.apply_theme_slot(ThemeSlot::Light, None).unwrap();
+    assert_eq!(
+        ws.theme_slot_state(ThemeSlot::Light),
+        ThemeSlotState::Inherited
+    );
+    assert_eq!(declared(&host), [Some(TerminalTheme::midnight().args())]);
+}
+
+#[test]
+fn appearance_theme_keeps_stream_colours_and_geometry_and_gates_local_overlays() {
+    use self::pane_verb_tests::{framed_terminal, rect};
+    use super::{
+        theme::{MIDNIGHT, rgb},
+        workspace::ThemeSlot,
+    };
+
+    let (mut ws, host) = tabbed_workspace("split");
+    ws.settings.pane_padding = 0.;
+    ws.settings.vertical_tabs = true;
+    if !ws.sidebar.is_open() {
+        ws.sidebar.toggle();
+    }
+    let dir = ws.settings_path.parent().unwrap().to_path_buf();
+    ws.theme_dirs = ThemeDirs {
+        user: Some(dir.clone()),
+        system: vec![],
+    };
+    std::fs::write(
+        dir.join("Dim"),
+        "background = #351e47\nforeground = #ffffff\nselection-background = #944000\ncursor-text = #712323\n",
+    ).unwrap();
+    let model = &mut ws.hosts[0].model;
+    model.client_id = "ours".into();
+    model.views.get_mut("s").unwrap().windows[1].layers[0].blocks[1].owner = Some("other".into());
+    let (sender, sent) = flume::unbounded();
+    for block in ["block:b", "block:c"] {
+        framed_terminal(
+            &mut ws,
+            block,
+            &sender,
+            b"\x1b]11;#252233\x07\x1b]10;#bcdbca\x07default \x1b[48;2;102;50;66mexplicit",
+        );
+    }
+    let mut rt = runtime(ws);
+    let grid = rect(&rt, "grid:block:b");
+    let rendered = |rt: &Runtime<Workspace>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.path.contains("/pane:block:b/"))
+            .map(|e| (e.path, e.rect, e.fill, e.text_color))
+            .collect::<Vec<_>>()
+    };
+    let inherited = rendered(&rt);
+    host.drain();
+    rt.update(|s, _| {
+        s.apply_theme_slot(
+            ThemeSlot::Light,
+            Some(TerminalThemeChoice::Named("Dim".into())),
+        )
+        .unwrap()
+    });
+    rt.frame(0.);
+    assert_eq!(
+        rendered(&rt),
+        inherited,
+        "the first inactive assignment leaves the pane alone"
+    );
+    assert!(host.is_empty(), "the inactive edit sends no host commands");
+    report_appearance(&mut rt, false);
+    assert_eq!(declared(&host), [rt.state.declared_theme()]);
+    assert_eq!(rect(&rt, "grid:block:b"), grid);
+    let painted = rendered(&rt);
+    assert!(
+        painted
+            .iter()
+            .any(|e| e.0.ends_with("/terminal-background") && e.2 == rgb(0x252233))
+    );
+    assert!(painted.iter().any(|e| e.2 == rgb(0x663242)));
+    assert!(painted.iter().any(|e| e.3 == Some(rgb(0xbcdbca))));
+    let ws = &mut rt.state;
+    let overlays = |ws: &Workspace, block| ws.pane_term_colors(ws.model().window().unwrap(), block);
+    assert_eq!(overlays(ws, "block:b").selection_bg, 0x944000, "unowned");
+    assert_eq!(overlays(ws, "block:b").cursor_text, Some(0x712323));
+    std::fs::write(
+        dir.join("Dim"),
+        "background = #351e47\nforeground = #ffffff\nselection-background = #944000\ncursor-text = #751234\n",
+    )
+    .unwrap();
+    ws.apply_theme_slot(
+        ThemeSlot::Light,
+        Some(TerminalThemeChoice::Named("Dim".into())),
+    )
+    .unwrap();
+    assert_eq!(overlays(ws, "block:b").cursor_text, Some(0x751234));
+    assert!(declared(&host).is_empty(), "the overlay has no wire effect");
+    assert_eq!(
+        overlays(ws, "block:c").selection_bg,
+        MIDNIGHT.terminal_selection,
+        "foreign owner"
+    );
+    assert_eq!(overlays(ws, "block:c").cursor_text, None);
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].layers[0].blocks[1].owner =
+        Some("ours".into());
+    assert_eq!(
+        overlays(ws, "block:c").selection_bg,
+        0x944000,
+        "this client owns it"
+    );
+    ws.hosts[0].model.themes_unsupported = true;
+    assert_eq!(
+        overlays(ws, "block:b").selection_bg,
+        MIDNIGHT.terminal_selection
+    );
+    assert_eq!(overlays(ws, "block:c").cursor_text, None);
+    assert_eq!(overlays(ws, "block:b").body(0x252233), 0x252233);
+    assert!(
+        sent.is_empty(),
+        "appearance did not send resize or ownership commands"
+    );
+}
+
 #[test]
 fn follow_server_resets_only_after_a_theme_was_ever_declared() {
     let mut ws = workspace_hosts(2);
@@ -2162,7 +2425,7 @@ fn follow_server_resets_only_after_a_theme_was_ever_declared() {
     assert_eq!(ws.declared_theme(), None, "a fresh client declares nothing");
     ws.apply_theme(TerminalThemeChoice::FollowServer).unwrap();
     for host in &hosts {
-        assert_eq!(declared(host), [None]);
+        assert!(declared(host).is_empty(), "no effective change");
     }
     ws.sync(0, &mut tx);
     assert!(!ws.settings.terminal_theme_declared);
@@ -2191,7 +2454,10 @@ fn follow_server_resets_only_after_a_theme_was_ever_declared() {
         "and on every later launch"
     );
     ws.apply_theme(TerminalThemeChoice::FollowServer).unwrap();
-    assert_eq!(declared(&hosts[1]), [reset()]);
+    assert!(
+        declared(&hosts[1]).is_empty(),
+        "the reset is already desired"
+    );
     std::fs::remove_file(&ws.settings_path).ok();
 
     let mut ws = workspace();

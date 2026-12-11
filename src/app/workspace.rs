@@ -16,9 +16,9 @@ use rex_rune::{
         ChromeTheme, Host, NoticePosition, Settings, TerminalThemeChoice, terminal::OptionSides,
         validate_host,
     },
-    terminal_theme::{TerminalTheme, ThemeDirs, paired},
+    terminal_theme::{TerminalTheme, ThemeDirs},
 };
-use rexrs::api::terminal::SetTheme;
+use rexrs::api::{session::Window, terminal::SetTheme};
 use rune::{AppHandle, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::{
@@ -203,6 +203,11 @@ pub struct Workspace {
     pub discovery: super::discover::Discovery,
     /// The terminal theme this client declares, from Settings; none is Follow server.
     pub term_theme: Option<TerminalTheme>,
+    /// The appearance Rune last reported, independent of the window's chrome.
+    pub(super) system_dark: Option<bool>,
+    /// An explicit CLI target, held until startup can select the effective theme.
+    pending_host_start: Option<bool>,
+    theme_slot_states: [ThemeSlotState; 3],
     /// Where Ghostty themes are read from.
     pub theme_dirs: ThemeDirs,
     pub theme_scan: ThemeScan,
@@ -210,6 +215,32 @@ pub struct Workspace {
     pub restart: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
     /// What this launch's downloads have told the person, and what finished rows may offer.
     pub downloads: super::downloads::Downloads,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ThemeSlot {
+    Default,
+    Light,
+    Dark,
+}
+
+impl ThemeSlot {
+    const ALL: [Self; 3] = [Self::Default, Self::Light, Self::Dark];
+
+    fn choice(self, settings: &Settings) -> Option<&TerminalThemeChoice> {
+        match self {
+            Self::Default => Some(&settings.terminal_theme),
+            Self::Light => settings.light_theme.as_ref(),
+            Self::Dark => settings.dark_theme.as_ref(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ThemeSlotState {
+    Inherited,
+    Available,
+    Unavailable,
 }
 
 #[derive(Default)]
@@ -270,15 +301,8 @@ impl Workspace {
         } else {
             sidebar.collapsed()
         };
-        // A theme that can't be read leaves the setting alone: it applies again once its
-        // file is back.
         let theme_dirs = ThemeDirs::from_env();
         set_palette(palette_of(settings.chrome_theme));
-        let (term_theme, theme_error) =
-            match theme_dirs.resolve(&settings.terminal_theme, settings.chrome_theme) {
-                Ok(theme) => (theme, None),
-                Err(error) => (None, Some(error)),
-            };
         let local_keymap = super::recorder::local_keymap(&settings);
         let mut this = Self {
             logo: None,
@@ -367,7 +391,10 @@ impl Workspace {
             install_serial: 0,
             host_key: Default::default(),
             discovery: Default::default(),
-            term_theme,
+            term_theme: None,
+            system_dark: None,
+            pending_host_start: Some(explicit),
+            theme_slot_states: [ThemeSlotState::Inherited; 3],
             theme_dirs,
             theme_scan: Default::default(),
             updates: Default::default(),
@@ -375,9 +402,6 @@ impl Workspace {
             downloads: Default::default(),
         };
         this.init_updates();
-        if let Some(error) = theme_error {
-            this.notify(format!("{error:#}; following the server's colours"));
-        }
         if let Some(count) = this
             .settings
             .shortcut_file
@@ -404,10 +428,41 @@ impl Workspace {
         if let Some(problem) = this.settings.shortcut_file.notice.take() {
             this.notify(problem);
         }
-        for index in 0..this.settings.hosts.len() {
-            this.connect_host(index, explicit);
+        if this.settings.light_theme.is_none() && this.settings.dark_theme.is_none() {
+            this.start_hosts();
         }
         this
+    }
+
+    fn start_hosts(&mut self) {
+        let Some(explicit) = self.pending_host_start.take() else {
+            return;
+        };
+        if let Some(error) = self.refresh_theme() {
+            self.notify(format!("{error:#}. Using the server's colours."));
+        }
+        for index in 0..self.settings.hosts.len() {
+            self.connect_host(index, explicit);
+        }
+    }
+
+    pub(super) fn hosts_started(&self) -> bool {
+        self.pending_host_start.is_none()
+    }
+
+    pub(super) fn observe_system_appearance(&mut self, dark: bool) {
+        let previous = self.system_dark.replace(dark);
+        if previous == Some(dark) {
+            return;
+        }
+        if self.hosts_started() {
+            // Unpaired startup already resolved the default before starting its hosts.
+            if previous.is_some() {
+                let _ = self.refresh_theme();
+            }
+        } else {
+            self.start_hosts();
+        }
     }
 
     pub(super) fn connect_host(&mut self, index: usize, explicit: bool) {
@@ -1144,6 +1199,11 @@ impl Workspace {
     }
 
     pub fn save(&mut self) {
+        self.save_preferences();
+        self.sync_prefetch();
+    }
+
+    fn save_preferences(&mut self) {
         self.settings.last_host = self
             .settings
             .hosts
@@ -1154,7 +1214,6 @@ impl Workspace {
         if let Err(error) = self.settings.save(&self.settings_path) {
             self.notify(format!("Preferences not saved: {error:#}"));
         }
-        self.sync_prefetch();
     }
 
     /// Ask each host for the views of the sessions whose tabs the sidebar lists: those of
@@ -1297,30 +1356,150 @@ impl Workspace {
     }
 
     pub fn term_colors(&self) -> TermColors {
-        TermColors::of(
-            self.term_theme.as_ref(),
-            palette_of(self.settings.chrome_theme),
-        )
-        .with_selection(super::term::SelectionLook::of(&self.settings.terminal))
+        self.colors_with_theme(self.term_theme.as_ref())
     }
 
-    /// Declare the theme the user chose, `choice`, from now on, on every host, and remember
-    /// it; chrome palettes leave it alone from then on. Nothing changes when the theme can't
-    /// be read.
+    fn colors_with_theme(&self, theme: Option<&TerminalTheme>) -> TermColors {
+        TermColors::of(theme, palette_of(self.settings.chrome_theme))
+            .with_selection(super::term::SelectionLook::of(&self.settings.terminal))
+    }
+
+    pub(super) fn pane_term_colors(&self, window: &Window, block: &str) -> TermColors {
+        let slot = self.active_theme_slot();
+        if slot == ThemeSlot::Default || self.theme_slot_state(slot) != ThemeSlotState::Available {
+            return self.term_colors();
+        }
+        let model = self.model();
+        let eligible = model.connected
+            && !model.themes_unsupported
+            && window
+                .layers
+                .iter()
+                .flat_map(|layer| &layer.blocks)
+                .find(|pane| pane.block_id.as_deref() == Some(block))
+                .is_some_and(|pane| {
+                    pane.owner
+                        .as_deref()
+                        .is_none_or(|owner| owner == model.client_id)
+                });
+        self.colors_with_theme(self.term_theme.as_ref().filter(|_| eligible))
+            .with_stream_background(palette_of(self.settings.chrome_theme).card)
+    }
+
+    fn active_theme_slot(&self) -> ThemeSlot {
+        match self.system_dark {
+            Some(false) => ThemeSlot::Light,
+            Some(true) => ThemeSlot::Dark,
+            None => ThemeSlot::Default,
+        }
+    }
+
+    pub(super) fn theme_slot_state(&self, slot: ThemeSlot) -> ThemeSlotState {
+        self.theme_slot_states[slot as usize]
+    }
+
+    fn resolve_theme_slot(&mut self, slot: ThemeSlot) -> anyhow::Result<Option<TerminalTheme>> {
+        let Some(choice) = slot.choice(&self.settings) else {
+            self.theme_slot_states[slot as usize] = ThemeSlotState::Inherited;
+            return Ok(None);
+        };
+        let theme = self.theme_dirs.resolve(choice, self.settings.chrome_theme);
+        self.theme_slot_states[slot as usize] = if theme.is_ok() {
+            ThemeSlotState::Available
+        } else {
+            ThemeSlotState::Unavailable
+        };
+        theme
+    }
+
+    /// Resolve saved choices again so a restored file can take effect without losing its ID.
+    fn refresh_theme(&mut self) -> Option<anyhow::Error> {
+        self.refresh_theme_with(None)
+    }
+
+    fn refresh_theme_with(
+        &mut self,
+        validated: Option<(ThemeSlot, Option<TerminalTheme>)>,
+    ) -> Option<anyhow::Error> {
+        let previous = self.declared_theme();
+        let mut validated = validated;
+        let [default, light, dark] = ThemeSlot::ALL.map(|slot| {
+            if validated.as_ref().is_some_and(|(checked, _)| *checked == slot) {
+                self.theme_slot_states[slot as usize] = if slot.choice(&self.settings).is_some() {
+                    ThemeSlotState::Available
+                } else {
+                    ThemeSlotState::Inherited
+                };
+                return Ok(validated.take().and_then(|(_, theme)| theme));
+            }
+            self.resolve_theme_slot(slot)
+        });
+        let active = self.active_theme_slot();
+        let resolved = match active {
+            ThemeSlot::Light if self.theme_slot_state(active) == ThemeSlotState::Available => light,
+            ThemeSlot::Dark if self.theme_slot_state(active) == ThemeSlotState::Available => dark,
+            _ => default,
+        };
+        let error = match resolved {
+            Ok(theme) => {
+                self.term_theme = theme;
+                None
+            }
+            Err(error) => {
+                self.term_theme = None;
+                Some(error)
+            }
+        };
+        if previous != self.declared_theme() {
+            self.declare_theme();
+        }
+        error
+    }
+
+    /// Set the default choice from the existing Terminal settings picker.
     pub fn apply_theme(&mut self, choice: TerminalThemeChoice) -> anyhow::Result<()> {
-        let theme = self
-            .theme_dirs
-            .resolve(&choice, self.settings.chrome_theme)?;
-        self.apply_resolved_theme(choice, theme);
+        self.apply_theme_slot(ThemeSlot::Default, Some(choice))
+    }
+
+    /// Save an appearance assignment, or clear it to inherit the default theme.
+    pub(super) fn apply_theme_slot(
+        &mut self,
+        slot: ThemeSlot,
+        choice: Option<TerminalThemeChoice>,
+    ) -> anyhow::Result<()> {
+        let theme = choice
+            .as_ref()
+            .map(|choice| self.theme_dirs.resolve(choice, self.settings.chrome_theme))
+            .transpose()?
+            .flatten();
+        self.save_theme_slot(slot, choice, theme);
         Ok(())
     }
 
-    fn apply_resolved_theme(&mut self, choice: TerminalThemeChoice, theme: Option<TerminalTheme>) {
-        self.term_theme = theme;
-        self.settings.terminal_theme = choice;
-        self.settings.terminal_theme_chosen = true;
-        self.save();
-        self.declare_theme();
+    fn save_theme_slot(
+        &mut self,
+        slot: ThemeSlot,
+        choice: Option<TerminalThemeChoice>,
+        theme: Option<TerminalTheme>,
+    ) {
+        match slot {
+            ThemeSlot::Default => {
+                self.settings.terminal_theme = choice.unwrap_or_default();
+                self.settings.terminal_theme_chosen = true;
+            }
+            ThemeSlot::Light => self.settings.light_theme = choice,
+            ThemeSlot::Dark => self.settings.dark_theme = choice,
+        }
+        if slot == ThemeSlot::Default || slot == self.active_theme_slot() {
+            let _ = self.refresh_theme_with(Some((slot, theme)));
+        } else {
+            self.theme_slot_states[slot as usize] = if slot.choice(&self.settings).is_some() {
+                ThemeSlotState::Available
+            } else {
+                ThemeSlotState::Inherited
+            };
+        }
+        self.save_preferences();
     }
 
     /// Draw the chrome in `chrome` from now on, at once. Under Follow chrome its paired
@@ -1338,10 +1517,7 @@ impl Workspace {
         {
             self.settings.terminal_theme = TerminalThemeChoice::FollowChrome;
         }
-        if self.settings.terminal_theme == TerminalThemeChoice::FollowChrome {
-            self.term_theme = Some((paired(chrome).theme)());
-            self.declare_theme();
-        }
+        let _ = self.refresh_theme();
         self.save();
     }
 
@@ -1538,7 +1714,7 @@ impl Workspace {
             Intent::PreviewedTheme(row) => {
                 match self.theme_dirs.recheck(&row, self.settings.chrome_theme) {
                     Ok(theme) => {
-                        self.apply_resolved_theme(row.choice, theme);
+                        self.save_theme_slot(ThemeSlot::Default, Some(row.choice), theme);
                         match self.settings_back() {
                             Some(back) => self.panel = Some(back),
                             None => self.close_panel(tx),

@@ -248,6 +248,11 @@ pub struct Settings {
     pub agent_session_naming: bool,
     pub chrome_theme: ChromeTheme,
     pub terminal_theme: TerminalThemeChoice,
+    /// An unset appearance uses `terminal_theme`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_theme: Option<TerminalThemeChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark_theme: Option<TerminalThemeChoice>,
     /// The user picked a terminal theme themselves at least once, so choosing a chrome
     /// palette leaves it alone. Until then a palette brings its paired theme (Follow chrome).
     pub terminal_theme_chosen: bool,
@@ -307,6 +312,8 @@ impl Default for Settings {
             agent_session_naming: false,
             chrome_theme: ChromeTheme::default(),
             terminal_theme: TerminalThemeChoice::default(),
+            light_theme: None,
+            dark_theme: None,
             terminal_theme_chosen: false,
             terminal_theme_declared: false,
             generated_titles: false,
@@ -635,6 +642,37 @@ mod tests {
                 "{unknown}"
             );
         }
+    }
+
+    #[test]
+    fn appearance_themes_round_trip_independently_of_the_default() {
+        let old: Settings = serde_json::from_value(serde_json::json!({
+            "terminal_theme": "follow_chrome",
+            "light_theme": null,
+        }))
+        .unwrap();
+        assert_eq!(old.terminal_theme, TerminalThemeChoice::FollowChrome);
+        assert_eq!((old.light_theme, old.dark_theme), (None, None));
+
+        let mut saved: Settings = serde_json::from_value(serde_json::json!({
+            "terminal_theme": "follow_chrome",
+            "light_theme": "follow_server",
+            "dark_theme": "named:Missing custom theme",
+        }))
+        .unwrap();
+        assert_eq!(saved.light_theme, Some(TerminalThemeChoice::FollowServer));
+        assert_eq!(
+            saved.dark_theme,
+            Some(TerminalThemeChoice::Named("Missing custom theme".into()))
+        );
+        let both = serde_json::to_value(&saved).unwrap();
+        assert_eq!(both["light_theme"], "follow_server");
+        assert_eq!(both["dark_theme"], "named:Missing custom theme");
+        saved.light_theme = None;
+        let single = serde_json::to_value(&saved).unwrap();
+        assert!(single.get("light_theme").is_none());
+        assert_eq!(single["dark_theme"], both["dark_theme"]);
+        assert_eq!(single["terminal_theme"], both["terminal_theme"]);
     }
 
     #[test]

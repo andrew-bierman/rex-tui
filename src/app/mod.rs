@@ -97,10 +97,56 @@ fn resize_band(e: WindowEdge) -> El {
 
 pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     set_palette(palette_of(s.settings.chrome_theme));
-    let scale = s.ui_scale();
-    let viewport = s.viewport.map(|v| v / scale);
+    let dark = cx.system_dark();
+    // The key changes on an appearance event even when the window did not move or resize.
+    let appearance = el()
+        .key(if dark {
+            "appearance:dark"
+        } else {
+            "appearance:light"
+        })
+        .absolute(0., 0.)
+        .size(0., 0.)
+        .inert()
+        .transition(no_presence())
+        .on_layout_tx(move |s: &mut Workspace, _, tx| {
+            if s.system_dark == Some(dark) {
+                tx.live_only();
+            } else {
+                s.observe_system_appearance(dark);
+            }
+        });
     let maximized = cx.window_maximized();
     let full_screen = cx.window_full_screen();
+    let window_size = move |s: &mut Workspace, r: [f32; 4]| {
+        s.window_resized([r[2], r[3]], maximized, full_screen)
+    };
+    let window = el()
+        .key("window")
+        .w_full()
+        .h_full()
+        .fill(rgb(ground()))
+        .on_layout(window_size)
+        // Rune delivers native window focus to the view's first element only.
+        .on_window_focus(|s: &mut Workspace, focused, _| {
+            if s.hosts_started() {
+                s.window_focus(focused);
+            } else {
+                s.window_focused = focused;
+            }
+        })
+        .child(appearance);
+    if !s.hosts_started() {
+        return window.child(
+            col()
+                .w_full()
+                .h_full()
+                .center()
+                .child(rune::text("Connecting…").color(rgb(muted()))),
+        );
+    }
+    let scale = s.ui_scale();
+    let viewport = s.viewport.map(|v| v / scale);
     let insets = cx.chrome_insets();
     if s.unified_title {
         // The title row grows with the interface zoom, and the traffic lights stay centred in it.
@@ -180,8 +226,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .size(0., 0.)
             .motion(Spring::NONE)
     }));
-    let mut window = el()
-        .key("window")
+    let mut window = window
         .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
         .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
             if s.panel.is_some() || s.drag.is_some() {
@@ -196,14 +241,6 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         })
         // With no focused control, Rune sends releases only to the outermost node.
         .on_key_up(input::on_key_up)
-        // Rune delivers native window focus to the view's first element only.
-        .on_window_focus(|s: &mut Workspace, focused, _| s.window_focus(focused))
-        .w_full()
-        .h_full()
-        .fill(rgb(ground()))
-        .on_layout(move |s: &mut Workspace, r| {
-            s.window_resized([r[2], r[3]], maximized, full_screen)
-        })
         .children(s.unified_title.then(|| {
             // The insets also change with no resize (full screen), and a rect that moves is
             // what reports them.
@@ -235,7 +272,18 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     window
 }
 
+fn on_key(s: &mut Workspace, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    s.hosts_started() && input::on_key(s, event, tx)
+}
+
+fn on_ime(s: &mut Workspace, event: &rune::Ime, tx: &mut Tx) -> bool {
+    s.hosts_started() && input::on_ime(s, event, tx)
+}
+
 fn poll(s: &mut Workspace, _: f64, tx: &mut Tx) -> bool {
+    if !s.hosts_started() {
+        return false;
+    }
     let now = std::time::Instant::now();
     s.sync_option_key(tx, false);
     let (activity_changed, next_activity) = s.refresh_activity_at(now);
@@ -362,7 +410,7 @@ pub fn run(
             s.logo = Some(images.load(APP_ICON));
             s.images = Some(images);
         }),
-        on_key: Some(input::on_key),
+        on_key: Some(on_key),
         poll: Some(poll),
         ..AppSpec::new("Rex", size, placeholder, view)
     });
@@ -393,7 +441,7 @@ pub fn run(
             min_size: Some((640., 480.)),
             ..Default::default()
         })
-        .on_ime(input::on_ime)
+        .on_ime(on_ime)
         .srgb_blend(true);
     if let Some(titlebar) = platform::chrome::TITLEBAR {
         app = app.titlebar(titlebar);
