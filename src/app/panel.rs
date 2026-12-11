@@ -403,7 +403,7 @@ pub enum PanelKind {
     Activity,
     Hosts(String),
     SwitchHost,
-    MovePane,
+    MovePane(super::pane_moves::LayoutPaneTarget),
     Pane,
     /// The floating-layer verbs for the layer the panel captured, opened from the
     /// pane menu's one Floating layer row.
@@ -531,7 +531,7 @@ impl Panel {
         matches!(
             self.kind,
             PanelKind::SwitchHost
-                | PanelKind::MovePane
+                | PanelKind::MovePane(_)
                 | PanelKind::Picker(_)
                 | PanelKind::Activity
                 | PanelKind::Hosts(_)
@@ -879,33 +879,28 @@ impl Workspace {
                 })
                 .collect();
         }
-        if matches!(panel.kind, PanelKind::MovePane) {
-            let Some(target) = &panel.target else {
+        if let PanelKind::MovePane(source) = &panel.kind {
+            let Some(host) = self.host_index(source.host) else {
                 return Vec::new();
             };
-            return self.hosts[target.host]
-                .model
+            let model = &self.hosts[host].model;
+            return model
                 .views
-                .get(&target.session)
+                .get(&source.scope.session)
                 .into_iter()
                 .flat_map(|v| &v.windows)
-                .filter(|w| {
-                    !w.layers
-                        .iter()
-                        .flat_map(|l| &l.blocks)
-                        .any(|b| b.block_id.as_deref() == Some(&target.block))
-                })
                 .filter_map(|w| {
                     let id = w.window_id.clone()?;
-                    let title = super::activity::tab_name(
-                        &self.hosts[target.host].model,
-                        w,
-                        self.generated_titles(),
-                    );
-                    title
-                        .to_lowercase()
-                        .contains(&lower)
-                        .then(|| Entry::new(title, "", "", Intent::MovePaneTo(id)))
+                    if id == source.pane.window {
+                        return None;
+                    }
+                    let title = super::activity::tab_name(model, w, self.generated_titles());
+                    if !title.to_lowercase().contains(&lower) {
+                        return None;
+                    }
+                    let mut row = Entry::new(title, "", "", Intent::MovePaneTo(id.clone()));
+                    row.id = Some(id.into());
+                    Some(row)
                 })
                 .collect();
         }

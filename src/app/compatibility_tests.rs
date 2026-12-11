@@ -248,6 +248,85 @@ fn move_to_tab_rejects_current_foreign_and_missing_windows() {
 }
 
 #[test]
+fn move_chooser_keeps_the_opening_pane_after_focus_changes() {
+    let (mut ws, rx) = tabbed_workspace("split");
+    run(&mut ws, "pane.move_to_tab", Value::Null);
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+        Some("block:c".into());
+    ws.submit(&mut rune::Tx::default());
+    assert_eq!(
+        requests(&rx)[0].2,
+        json!({"session_id":"s","block_id":"block:b","anchor_block_id":"block:a",
+            "direction":"horizontal","side":"after"})
+    );
+
+    run(&mut ws, "pane.move_to_tab", Value::Null);
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+        Some("block:b".into());
+    run(&mut ws, "pane.move_to_tab", json!({"window_id":"single"}));
+    assert_eq!(requests(&rx)[0].2["block_id"], "block:b");
+}
+
+#[test]
+fn move_chooser_refuses_an_unavailable_source() {
+    for (change, notice) in [
+        ("reconnect", "connection changed"),
+        ("relocate", "layout changed"),
+        ("disconnect", "host is disconnected"),
+    ] {
+        let (mut ws, rx) = tabbed_workspace("split");
+        run(&mut ws, "pane.move_to_tab", Value::Null);
+        let model = &mut ws.hosts[0].model;
+        match change {
+            "reconnect" => model.connection_epoch += 1,
+            "relocate" => {
+                let window = &mut model.views.get_mut("s").unwrap().windows[1];
+                let block = window.layers[0].blocks.remove(0);
+                window.layers.push(rexrs::api::session::Layer {
+                    kind: "floating".into(),
+                    layer_id: Some("float".into()),
+                    blocks: vec![block],
+                    ..Default::default()
+                });
+            }
+            "disconnect" => model.connected = false,
+            _ => unreachable!(),
+        }
+        ws.submit(&mut rune::Tx::default());
+        assert!(rx.try_recv().is_err(), "no action after {change}");
+        assert!(ws.notices.last().unwrap().text.contains(notice));
+    }
+}
+
+#[test]
+fn move_chooser_refuses_to_replace_a_vanished_keyboard_row() {
+    let (mut ws, rx) = tabbed_workspace("split");
+    let windows = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows;
+    let mut other = windows[0].clone();
+    other.window_id = Some("replacement".into());
+    other.layers[0].blocks[0].block_id = Some("block:d".into());
+    windows.push(other);
+    run(&mut ws, "pane.move_to_tab", Value::Null);
+    assert_eq!(ws.entries()[0].id.as_deref(), Some("single"));
+    ws.hosts[0]
+        .model
+        .views
+        .get_mut("s")
+        .unwrap()
+        .windows
+        .remove(0);
+    ws.submit(&mut rune::Tx::default());
+    assert!(rx.try_recv().is_err());
+    assert!(
+        ws.notices
+            .last()
+            .unwrap()
+            .text
+            .contains("no longer in the list")
+    );
+}
+
+#[test]
 fn close_others_does_not_close_panes_added_after_confirmation_opened() {
     let (mut ws, rx) = tabbed_workspace("split");
     run(&mut ws, "pane.close_others", Value::Null);
@@ -285,7 +364,7 @@ fn rename_close_others_and_move_to_tab_use_existing_pane_and_confirmation_paths(
     run(&mut ws, "pane.move_to_tab", Value::Null);
     assert!(matches!(
         ws.panel.as_ref().unwrap().kind,
-        PanelKind::MovePane
+        PanelKind::MovePane(_)
     ));
     assert_eq!(ws.entries().len(), 1);
     ws.submit(&mut rune::Tx::default());

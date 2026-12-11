@@ -1464,10 +1464,7 @@ impl Workspace {
         if let Some(panel) = &mut self.panel {
             if !matches!(
                 action,
-                Intent::Pane(..)
-                    | Intent::LayerMenu(_)
-                    | Intent::MovePaneTo(_)
-                    | Intent::InsertPath(_)
+                Intent::Pane(..) | Intent::LayerMenu(_) | Intent::InsertPath(_)
             ) {
                 panel.target = None;
             }
@@ -1489,7 +1486,7 @@ impl Workspace {
             Intent::NewSession => self.create_session(self.active, None, tx),
             Intent::CreateOn(host, name) => self.create_session(host, name, tx),
             Intent::SwitchHost(host) => { self.close_panel(tx); self.activate_host(host, tx); }
-            Intent::MovePaneTo(id) => self.move_pane_to_tab(&id, tx),
+            Intent::MovePaneTo(id) => self.choose_pane_destination(&id, tx),
             Intent::ChooseHost(query) => {
                 let title = if query.is_empty() {
                     "Create session on…".to_owned()
@@ -2256,6 +2253,12 @@ impl Workspace {
     pub fn submit(&mut self, tx: &mut Tx) {
         let Some(panel) = &self.panel else { return };
         let kind = panel.kind.clone();
+        if let PanelKind::MovePane(source) = &kind
+            && let Err(reason) = self.move_source_model(source)
+        {
+            self.notify(reason.message());
+            return;
+        }
         let values: Vec<String> = panel
             .inputs
             .iter()

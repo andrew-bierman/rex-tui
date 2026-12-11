@@ -9,6 +9,8 @@ mod directory_tests;
 mod download_tests;
 #[path = "keymap_tests.rs"]
 mod keymap_tests;
+#[path = "layout_request_tests.rs"]
+mod layout_request_tests;
 #[path = "navigation_tests.rs"]
 mod navigation_tests;
 #[path = "notification_queue_tests.rs"]

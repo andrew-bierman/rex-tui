@@ -1,16 +1,22 @@
-//! Moving and resizing the focused pane from the keyboard and Commands, and closing every
-//! other pane of a tab.
+//! Captured requests for workspace layout edits, and closing every other pane of a tab.
 //!
 //! The server owns the layout. Move pane names two panes for `session.swap_blocks`: the
 //! focused one and the one lying against the named side, so they trade places and every
 //! split keeps its size. Resize pane names one border of the focused pane and its next ratio
 //! for `session.resize_pane`, as a divider drag does. Which pane is beside which is read
 //! from the server's layout (`layout::neighbour`, `layout::resized`); nothing is placed here.
-use super::{panel::PaneTarget, workspace::Workspace};
+use super::{
+    panel::{PaneTarget, PanelKind},
+    workspace::{HostId, Workspace},
+};
 use rex_rune::{
-    connection::HostCommand,
+    connection::{
+        HostCommand, HostModel,
+        layout_requests::{Pane, Request, Scope, Unavailable},
+    },
     layout::{self, Side},
 };
+use rune::Tx;
 use serde_json::{Value, json};
 
 /// The side a `direction` argument names.
@@ -18,47 +24,175 @@ pub fn side(args: &Value) -> Option<Side> {
     args["direction"].as_str().and_then(Side::parse)
 }
 
+/// The source belongs to a saved host, not a position in the workspace's host list.
+#[derive(Clone, Debug)]
+pub struct LayoutPaneTarget {
+    pub host: HostId,
+    pub scope: Scope,
+    pub pane: Pane,
+}
+
 impl Workspace {
-    /// The pane lying against `side` of the focused one, in the tab on screen.
-    fn pane_beside(&self, side: Side) -> Option<(String, String)> {
+    fn layout_scope(&self) -> Option<Scope> {
         let model = self.model();
-        let block = model.focused()?;
-        let other = layout::neighbour(model.window()?, block, side)?;
-        Some((block.to_owned(), other))
+        Some(Scope {
+            epoch: model.connection_epoch,
+            session: model.selected.clone()?,
+        })
     }
 
-    /// Trade the focused pane's place with the pane on that side of it. The server swaps the
-    /// two, and focus follows the pane. At the tab's edge, or with a pane zoomed, there is
-    /// no such pane and nothing is asked.
+    pub(super) fn capture_layout_pane(&self, block: &str) -> Option<LayoutPaneTarget> {
+        Some(LayoutPaneTarget {
+            host: self.hosts[self.active].id,
+            scope: self.layout_scope()?,
+            pane: Pane::capture(self.model().window()?, block)?,
+        })
+    }
+
+    fn focused_layout_pane(&mut self) -> Option<LayoutPaneTarget> {
+        if !self.model().connected {
+            self.notify(Unavailable::Disconnected.message());
+            return None;
+        }
+        let source = self.capture_layout_pane(self.model().focused()?);
+        if source.is_none() {
+            self.notify(Unavailable::Stale.message());
+        }
+        source
+    }
+
+    pub(super) fn send_layout(&mut self, host: HostId, request: Request) {
+        let Some(index) = self.host_index(host) else {
+            self.notify(Unavailable::Stale.message());
+            return;
+        };
+        match request.validate(&self.hosts[index].model) {
+            Ok(()) => self.send(index, HostCommand::Layout(Box::new(request))),
+            Err(reason) => self.notify(reason.message()),
+        }
+    }
+
+    /// Trade the focused pane's place with its neighbour. At the edge of a tab or
+    /// with a pane zoomed, there is no such pane.
     pub(super) fn move_pane(&mut self, side: Side) {
-        if let Some((block, other)) = self.pane_beside(side) {
-            self.request(
-                "session.swap_blocks",
-                json!({"block_id": block, "other_block_id": other}),
+        let Some(source) = self.focused_layout_pane() else {
+            return;
+        };
+        let Some(window) = self.model().window() else {
+            return;
+        };
+        let Some(other) = layout::neighbour(window, &source.pane.block, side) else {
+            return;
+        };
+        if let Some(destination) = Pane::capture(window, &other) {
+            self.send_layout(
+                source.host,
+                Request::swap(source.scope, source.pane, destination),
             );
+        } else {
+            self.notify(Unavailable::Stale.message());
         }
     }
 
-    fn pane_border(&self, side: Side, amount: f64) -> Option<layout::Divider> {
-        let model = self.model();
-        layout::resized_by(model.window()?, model.focused()?, side, amount / 100.)
-    }
-
-    /// Move a border of the focused pane one step toward `side`: the one on its right or
-    /// under it, else the one on its left or above it. The step is from the ratio the server
-    /// last reported, so a held key never runs ahead of the server.
+    /// Step a border from the last reported ratio. A held key cannot run ahead of
+    /// the server view.
     pub(super) fn resize_pane(&mut self, side: Side, amount: f64) {
-        if let Some(border) = self.pane_border(side, amount) {
-            self.request(
-                "session.resize_pane",
-                json!({
-                    "direction": if border.horizontal { "horizontal" } else { "vertical" },
-                    "before_block_id": border.before,
-                    "after_block_id": border.after,
-                    "ratio": border.ratio,
-                }),
-            );
+        if !self.model().connected {
+            self.notify(Unavailable::Disconnected.message());
+            return;
         }
+        let model = self.model();
+        let (Some(window), Some(block), Some(scope)) =
+            (model.window(), model.focused(), self.layout_scope())
+        else {
+            return;
+        };
+        let Some(border) = layout::resized_by(window, block, side, amount / 100.) else {
+            return;
+        };
+        if let Some(request) = Request::resize(scope, window, &border) {
+            self.send_layout(self.hosts[self.active].id, request);
+        } else {
+            self.notify(Unavailable::Stale.message());
+        }
+    }
+
+    pub(super) fn move_focused_pane_to_tab(&mut self, id: Option<&str>, tx: &mut Tx) {
+        let Some(source) = self.focused_layout_pane() else {
+            return;
+        };
+        if let Some(id) = id {
+            self.move_layout_pane_to_tab(source, id, tx);
+        } else {
+            self.open_panel(
+                PanelKind::MovePane(source),
+                "Move pane to tab",
+                &[("", "Filter tabs…", "")],
+            );
+            self.select_row(0);
+        }
+    }
+
+    pub(super) fn choose_pane_destination(&mut self, id: &str, tx: &mut Tx) {
+        let Some(PanelKind::MovePane(source)) = self.panel.as_ref().map(|p| &p.kind) else {
+            return;
+        };
+        self.move_layout_pane_to_tab(source.clone(), id, tx);
+    }
+
+    pub(super) fn move_source_model(
+        &self,
+        source: &LayoutPaneTarget,
+    ) -> Result<&HostModel, Unavailable> {
+        let host = &self.hosts[self.active];
+        let model = &host.model;
+        if host.id != source.host {
+            return Err(Unavailable::Stale);
+        }
+        source.scope.validate_pane(model, &source.pane)?;
+        if model.selected.as_ref() != Some(&source.scope.session)
+            || model.window().and_then(|w| w.window_id.as_ref()) != Some(&source.pane.window)
+        {
+            return Err(Unavailable::Stale);
+        }
+        Ok(model)
+    }
+
+    fn move_layout_pane_to_tab(&mut self, source: LayoutPaneTarget, id: &str, tx: &mut Tx) {
+        let model = match self.move_source_model(&source) {
+            Ok(model) => model,
+            Err(reason) => {
+                self.notify(reason.message());
+                return;
+            }
+        };
+        let anchor = source
+            .scope
+            .window(model, id)
+            .filter(|_| id != source.pane.window)
+            .and_then(|window| {
+                window
+                    .focused_block_id
+                    .iter()
+                    .map(String::as_str)
+                    .chain(
+                        window
+                            .layers
+                            .iter()
+                            .flat_map(|l| &l.blocks)
+                            .filter_map(|b| b.block_id.as_deref()),
+                    )
+                    .find_map(|id| Pane::capture(window, id))
+            });
+        let Some(anchor) = anchor else {
+            self.notify("Choose another tab with a pane in the same session.");
+            return;
+        };
+        self.close_panel(tx);
+        self.send_layout(
+            source.host,
+            Request::move_pane(source.scope, source.pane, anchor, Side::Right),
+        );
     }
 
     /// The other panes of `target`'s tab, in every layer of it.

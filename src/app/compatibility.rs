@@ -230,18 +230,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) {
                 }
             }
         }
-        "pane.move_to_tab" => {
-            if let Some(id) = args["window_id"].as_str() {
-                s.move_pane_to_tab(id, tx);
-            } else if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
-                s.open_panel(
-                    PanelKind::MovePane,
-                    "Move pane to tab",
-                    &[("", "Filter tabs…", "")],
-                );
-                s.panel.as_mut().unwrap().target = Some(target);
-            }
-        }
+        "pane.move_to_tab" => s.move_focused_pane_to_tab(args["window_id"].as_str(), tx),
         "client.host.switch" => s.open_panel(
             PanelKind::SwitchHost,
             "Switch host",
@@ -294,59 +283,5 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) {
             }
         }
         _ => unreachable!("undispatched compatibility action {name}"),
-    }
-}
-
-impl Workspace {
-    pub(super) fn move_pane_to_tab(&mut self, id: &str, tx: &mut Tx) {
-        let target = self
-            .panel
-            .as_ref()
-            .and_then(|p| p.target.clone())
-            .or_else(|| self.focused_block().and_then(|b| self.target(&b)));
-        let Some(target) = target.filter(|t| self.target_exists(t)) else {
-            return;
-        };
-        let anchor = self.hosts[target.host]
-            .model
-            .views
-            .get(&target.session)
-            .and_then(|view| {
-                view.windows
-                    .iter()
-                    .find(|w| w.window_id.as_deref() == Some(id))
-            })
-            .filter(|w| {
-                !w.layers
-                    .iter()
-                    .flat_map(|l| &l.blocks)
-                    .any(|b| b.block_id.as_deref() == Some(&target.block))
-            })
-            .and_then(|w| {
-                w.focused_block_id.clone().or_else(|| {
-                    w.layers
-                        .iter()
-                        .flat_map(|l| &l.blocks)
-                        .find_map(|b| b.block_id.clone())
-                })
-            });
-        let Some(anchor) = anchor else {
-            self.notify("Choose another tab with a pane in the same session.");
-            return;
-        };
-        self.close_panel(tx);
-        self.send(
-            target.host,
-            HostCommand::Request {
-                method: "session.move_block".into(),
-                payload: json!({
-                    "session_id": target.session,
-                    "block_id": target.block,
-                    "anchor_block_id": anchor,
-                    "direction": "horizontal",
-                    "side": "after",
-                }),
-            },
-        );
     }
 }

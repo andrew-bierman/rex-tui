@@ -1,6 +1,6 @@
 //! Translate authoritative Rex split trees to normalized native pane geometry.
 use rexrs::api::{
-    session::{ViewLayoutNode, Window},
+    session::{Split, ViewLayoutNode, Window},
     terminal::SetTheme,
 };
 use serde_json::{Value, json};
@@ -78,6 +78,7 @@ pub struct Placement {
 }
 #[derive(Clone, Debug)]
 pub struct Divider {
+    pub split_id: Option<String>,
     pub before: String,
     pub after: String,
     pub horizontal: bool,
@@ -144,6 +145,51 @@ fn first(node: &ViewLayoutNode) -> Option<&str> {
         .as_deref()
         .or_else(|| first(node.split.as_ref()?.before.as_deref()?))
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SplitChild {
+    Before,
+    After,
+}
+
+/// Find the boundary and its position in the layer tree using its oriented representatives.
+/// When both blocks are in the same child, descend to their boundary.
+pub(crate) fn split_between<'a>(
+    mut node: &'a ViewLayoutNode,
+    a: &str,
+    b: &str,
+) -> Option<(&'a Split, Vec<SplitChild>)> {
+    fn contains(node: &ViewLayoutNode, block: &str) -> bool {
+        if let Some(id) = &node.block_id {
+            return id == block;
+        }
+        node.split.as_ref().is_some_and(|split| {
+            [split.before.as_deref(), split.after.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|child| contains(child, block))
+        })
+    }
+
+    let mut path = Vec::new();
+    while node.block_id.is_none() {
+        let split = node.split.as_ref()?;
+        let (before, after) = (split.before.as_deref()?, split.after.as_deref()?);
+        match (contains(before, a), contains(after, b)) {
+            (true, true) => return Some((split, path)),
+            (true, false) => {
+                path.push(SplitChild::Before);
+                node = before;
+            }
+            (false, true) => {
+                path.push(SplitChild::After);
+                node = after;
+            }
+            (false, false) => return None,
+        }
+    }
+    None
+}
+
 fn walk(
     node: &ViewLayoutNode,
     rect: [f64; 4],
@@ -179,6 +225,7 @@ fn walk(
         .map_or(split.ratio, |(_, r)| r);
     if let (Some(before), Some(after)) = (first(before), first(after)) {
         dividers.push(Divider {
+            split_id: split.split_id.clone(),
             before: before.into(),
             after: after.into(),
             horizontal,

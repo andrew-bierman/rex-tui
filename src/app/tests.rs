@@ -1060,6 +1060,14 @@ fn requests(rx: &flume::Receiver<HostCommand>) -> Vec<(String, String, serde_jso
             HostCommand::Request { method, payload } => {
                 Some((method, payload["session_id"].as_str()?.to_owned(), payload))
             }
+            HostCommand::Layout(edit) => {
+                let (method, payload) = edit.wire();
+                Some((
+                    method.into(),
+                    payload["session_id"].as_str()?.to_owned(),
+                    payload,
+                ))
+            }
             HostCommand::NewTerminal {
                 method,
                 mut payload,
