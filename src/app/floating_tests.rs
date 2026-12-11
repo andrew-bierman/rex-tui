@@ -27,7 +27,7 @@ fn keys(payload: &Value) -> Vec<&str> {
 }
 
 /// One floating layer with `blocks`, named `id`, optionally minimized.
-fn layer(id: &str, state: Option<&str>, blocks: &[&str]) -> Value {
+pub(super) fn layer(id: &str, state: Option<&str>, blocks: &[&str]) -> Value {
     let layout = match blocks {
         [one] => json!({"block_id": one}),
         [one, two] => json!({"split":{"direction":"horizontal","ratio":0.5,
@@ -52,7 +52,7 @@ fn layer(id: &str, state: Option<&str>, blocks: &[&str]) -> Value {
 }
 
 /// The tab's tiled layer: `blocks` in one horizontal chain, or empty.
-fn tiled(blocks: &[&str]) -> Value {
+pub(super) fn tiled(blocks: &[&str]) -> Value {
     let layout = match blocks {
         [] => Value::Null,
         [one] => json!({"block_id": one}),
@@ -75,7 +75,7 @@ fn tiled(blocks: &[&str]) -> Value {
 
 /// Host 0 connected on session "s" at `revision`, showing tab "dev" (whose layers `dev` are,
 /// back to front) with `focused`; connection epoch 7.
-fn floating_workspace(
+pub(super) fn floating_workspace(
     revision: u32,
     dev: Vec<Value>,
     focused: &str,
@@ -1894,6 +1894,52 @@ fn has_el(rt: &Runtime<Workspace>, key: &str) -> bool {
 }
 
 #[test]
+fn floating_header_moves_from_the_lone_title_or_the_reserved_handle() {
+    for lone in [true, false] {
+        let (mut ws, rx) = if lone {
+            floating_workspace(13, vec![layer("floating", None, &["block:f"])], "block:f")
+        } else {
+            tiled_and_floating("block:f")
+        };
+        let layer = ws.hosts[0].model.views.get_mut("s").unwrap().windows[0]
+            .layers
+            .iter_mut()
+            .find(|layer| layer.layer_id.as_deref() == Some("floating"))
+            .unwrap();
+        layer.bounds = vec![0.15, 0.12, 0.25, 0.65];
+        layer.blocks[0].label = Some("A very long pane title ".repeat(12));
+        let mut rt = runtime_at(ws, (640., 480.));
+        settle(&mut rt);
+        let key = if lone {
+            "pane-name:block:f"
+        } else {
+            "layer-move-handle:block:f"
+        };
+        let [x, y, w, h] = find_el(&rt, key).rect;
+        assert!(w >= 24., "{key}: {w}");
+        let (x, y) = (x + w / 2., y + h / 2.);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 38., y + 27.);
+        settle(&mut rt);
+        assert!(rt.state.layer_drag.is_some());
+        assert!(rt.state.pane_drag.is_none());
+        rt.pointer_up(x + 38., y + 27.);
+        settle(&mut rt);
+        let sent = requests(&rx);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "session.resize_layer");
+        assert_eq!(sent[0].2["layer_id"], "floating");
+
+        click(&mut rt, "pane-close:block:f");
+        assert!(rt.state.layer_drag.is_none());
+        assert!(matches!(
+            rt.state.panel.as_ref().map(|panel| &panel.kind),
+            Some(PanelKind::Confirm { .. })
+        ));
+    }
+}
+
+#[test]
 fn panes_area_floating_header_drag_moves_layer_with_preview_and_clamps_to_window() {
     let (ws, rx) = tiled_and_floating("block:f");
     let before_bounds = ws.hosts[0].model.views["s"].windows[0].layers[1]
@@ -2107,7 +2153,7 @@ fn panes_area_api12_emits_no_resize_bands_and_tiled_divider_drag_unchanged() {
         );
     }
 
-    // Header drag on API 12 does nothing.
+    // API 12 cannot move the layer. A drag released within its source card also sends no layout edit.
     let hdr = find_el(&rt, "pane-header:block:f");
     let start = (
         hdr.rect[0] + hdr.rect[2] / 2.,
@@ -2118,7 +2164,8 @@ fn panes_area_api12_emits_no_resize_bands_and_tiled_divider_drag_unchanged() {
     rt.pointer_up(start.0 + 40., start.1 + 30.);
     settle(&mut rt);
     assert!(rt.state.layer_drag.is_none());
-    assert!(requests(&rx).is_empty());
+    let sent = requests(&rx);
+    assert!(sent.is_empty(), "{sent:?}");
 
     // Tiled divider drag still sends session.resize_pane.
     let div = rt

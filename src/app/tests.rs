@@ -44,6 +44,8 @@ mod pane_ergonomics_tests;
 mod pane_header_icon_tests;
 #[path = "pane_header_tests.rs"]
 mod pane_header_tests;
+#[path = "pane_rearrange_tests.rs"]
+mod pane_rearrange_tests;
 #[path = "pane_verb_tests.rs"]
 mod pane_verb_tests;
 #[path = "polish_tests.rs"]
@@ -1059,6 +1061,14 @@ fn requests(rx: &flume::Receiver<HostCommand>) -> Vec<(String, String, serde_jso
         .filter_map(|c| match c {
             HostCommand::Request { method, payload } => {
                 Some((method, payload["session_id"].as_str()?.to_owned(), payload))
+            }
+            HostCommand::Layout(edit) => {
+                let (method, payload) = edit.wire();
+                Some((
+                    method.into(),
+                    payload["session_id"].as_str()?.to_owned(),
+                    payload,
+                ))
             }
             HostCommand::NewTerminal {
                 method,

@@ -5,18 +5,16 @@ use super::{
     panel::{Intent, PaneAction, PanelKind},
     workspace::Workspace,
 };
-use rex_rune::{
-    connection::{Command, HostCommand},
-    layout,
-};
+use rex_rune::connection::{Command, HostCommand};
 use rune::Tx;
 use serde_json::{Value, json};
 
-pub const NEW_TAB: &str = "Move pane to new tab is recognized but not supported by the supported Rex server API: session.new_window creates new programs, not a window for an existing pane. Move to an existing tab instead.";
+pub const MOVE_TO_NEW_TAB: &str = "pane.move_to_new_tab";
+pub const NEW_TAB: &str = "Rex requires an existing tab.";
 
 pub fn unsupported(name: &str) -> Option<&'static str> {
     match name {
-        "pane.move_to_new_tab" => Some(NEW_TAB),
+        MOVE_TO_NEW_TAB => Some(NEW_TAB),
         _ => None,
     }
 }
@@ -64,7 +62,7 @@ pub fn title(name: &str) -> &'static str {
         "pane.move.up" => "Move pane up",
         "pane.move.down" => "Move pane down",
         "pane.move_to_tab" => "Move pane to tab",
-        "pane.move_to_new_tab" => "Move pane to new tab (not supported)",
+        MOVE_TO_NEW_TAB => "Move pane to new tab",
         "pane.focus.left" => "Focus pane left",
         "pane.focus.right" => "Focus pane right",
         "pane.focus.up" => "Focus pane up",
@@ -210,38 +208,8 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) {
             super::pane_moves::side(args).unwrap(),
             args["amount"].as_f64().unwrap_or(5.),
         ),
-        "pane.balance" => {
-            if let Some(window) = s.model().window() {
-                for divider in layout::balanced(window) {
-                    let direction = if divider.horizontal {
-                        "horizontal"
-                    } else {
-                        "vertical"
-                    };
-                    s.request(
-                        "session.resize_pane",
-                        json!({
-                            "direction": direction,
-                            "before_block_id": divider.before,
-                            "after_block_id": divider.after,
-                            "ratio": divider.ratio,
-                        }),
-                    );
-                }
-            }
-        }
-        "pane.move_to_tab" => {
-            if let Some(id) = args["window_id"].as_str() {
-                s.move_pane_to_tab(id, tx);
-            } else if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
-                s.open_panel(
-                    PanelKind::MovePane,
-                    "Move pane to tab",
-                    &[("", "Filter tabs…", "")],
-                );
-                s.panel.as_mut().unwrap().target = Some(target);
-            }
-        }
+        "pane.balance" => s.balance_splits(),
+        "pane.move_to_tab" => s.move_focused_pane_to_tab(args["window_id"].as_str(), tx),
         "client.host.switch" => s.open_panel(
             PanelKind::SwitchHost,
             "Switch host",
@@ -294,59 +262,5 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) {
             }
         }
         _ => unreachable!("undispatched compatibility action {name}"),
-    }
-}
-
-impl Workspace {
-    pub(super) fn move_pane_to_tab(&mut self, id: &str, tx: &mut Tx) {
-        let target = self
-            .panel
-            .as_ref()
-            .and_then(|p| p.target.clone())
-            .or_else(|| self.focused_block().and_then(|b| self.target(&b)));
-        let Some(target) = target.filter(|t| self.target_exists(t)) else {
-            return;
-        };
-        let anchor = self.hosts[target.host]
-            .model
-            .views
-            .get(&target.session)
-            .and_then(|view| {
-                view.windows
-                    .iter()
-                    .find(|w| w.window_id.as_deref() == Some(id))
-            })
-            .filter(|w| {
-                !w.layers
-                    .iter()
-                    .flat_map(|l| &l.blocks)
-                    .any(|b| b.block_id.as_deref() == Some(&target.block))
-            })
-            .and_then(|w| {
-                w.focused_block_id.clone().or_else(|| {
-                    w.layers
-                        .iter()
-                        .flat_map(|l| &l.blocks)
-                        .find_map(|b| b.block_id.clone())
-                })
-            });
-        let Some(anchor) = anchor else {
-            self.notify("Choose another tab with a pane in the same session.");
-            return;
-        };
-        self.close_panel(tx);
-        self.send(
-            target.host,
-            HostCommand::Request {
-                method: "session.move_block".into(),
-                payload: json!({
-                    "session_id": target.session,
-                    "block_id": target.block,
-                    "anchor_block_id": anchor,
-                    "direction": "horizontal",
-                    "side": "after",
-                }),
-            },
-        );
     }
 }

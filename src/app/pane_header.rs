@@ -206,7 +206,8 @@ pub fn placement(s: &Workspace, window: &Window, block: &str) -> Placement {
         Placement::Title
     } else if rows(s, window) {
         Placement::Row
-    } else if s.header_reveal.pinned
+    } else if s.holds_pane_header(block)
+        || s.header_reveal.pinned
         || s.settings.pane_header == PaneHeader::OnHover
             && s.header_reveal.hover.as_deref() == Some(block)
     {

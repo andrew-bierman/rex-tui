@@ -404,6 +404,7 @@ fn font_row(s: &Workspace, index: usize) -> El {
             program: None,
             label: &family.name,
             detail,
+            unavailable: None,
             tone: None,
             keys: &[],
             height: ROW - 1.,

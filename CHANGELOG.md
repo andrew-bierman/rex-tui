@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Rearrange running panes from their headers (M4.2).** Drop a pane on another pane's center to swap them, or at its edge to move beside it. Balance splits sets each split to 50%. Configured directional resize steps a border by five percentage points by default. Move pane to new tab shows its availability in Commands and Settings → Shortcuts. [Scope and verification](docs/parity-2026-11/M4.2-layout-verbs.md).
+
 - **Review Rex installation and SSH host keys (#148).** Check an unfamiliar SSH fingerprint before trusting it; changed keys are refused. For a non-root Linux login without Rex, review Rex's installer and answer one question at a time, defaulting to No. Ordinary reconnects do not install anything, and no setup creates a session.
 
 - **Floating panes, slice 2: pointer drag and 8-way edge/corner resize (#136).** Dragging a visible floating layer's header moves it, and dragging any of its four edges or four corners (`N`, `S`, `E`, `W`, `NE`, `NW`, `SE`, `SW`) resizes it with matching resize cursors. Live drag previews update `Workspace::layer_drag` without mutating `HostModel` ahead of the server reply, clamp normalized `[x, y, w, h]` bounds within `[0.0, 1.0]` with positive minimum sizes, preserve back-to-front layer hit-test order, prevent lone floating panes from full-bleed expansion, and dispatch one `session.resize_layer` on release only after re-validating the epoch-scoped `LayerTarget` and API 13 gate. Cancelled drags, zero-movement header clicks, stale/reconnected targets, and API 10–12 hosts send nothing. [Scope, contract and checks](docs/parity-2026-11/M4-floating-layers.md).

@@ -89,6 +89,7 @@ pub struct Workspace {
     zoom_notice: Option<u64>,
     pub drag: Option<DividerDrag>,
     pub layer_drag: Option<LayerDrag>,
+    pub(super) pane_drag: Option<super::pane_rearrange::PaneDrag>,
     /// Keys whose press went to a terminal; only their releases follow.
     pub forwarded: HashSet<super::bindings::Identity>,
     pub bindings: super::bindings::State,
@@ -296,6 +297,7 @@ impl Workspace {
             zoom_notice: None,
             drag: None,
             layer_drag: None,
+            pane_drag: None,
             forwarded: HashSet::new(),
             bindings: Default::default(),
             local_keymap,
@@ -632,6 +634,7 @@ impl Workspace {
         }
         self.hosts[index].model = model;
         if index == self.active {
+            self.validate_pane_drag();
             // The session, keymap revision or connection above is what a mode belongs to.
             self.revalidate_key_modes();
         }
@@ -765,6 +768,7 @@ impl Workspace {
             self.forwarded.clear();
         }
         if !focused {
+            self.cancel_pane_drag(false);
             for term in self.terminals.values_mut() {
                 term.end_selection();
             }
@@ -1404,6 +1408,7 @@ impl Workspace {
     /// on, so it ends here rather than at the next key: switching away and back must not bring
     /// back a mode nobody entered again.
     pub fn update_visibility(&mut self) {
+        self.cancel_pane_drag(true);
         self.revalidate_key_modes();
         for term in self.terminals.values_mut() {
             term.end_selection();
@@ -1464,10 +1469,7 @@ impl Workspace {
         if let Some(panel) = &mut self.panel {
             if !matches!(
                 action,
-                Intent::Pane(..)
-                    | Intent::LayerMenu(_)
-                    | Intent::MovePaneTo(_)
-                    | Intent::InsertPath(_)
+                Intent::Pane(..) | Intent::LayerMenu(_) | Intent::InsertPath(_)
             ) {
                 panel.target = None;
             }
@@ -1489,7 +1491,7 @@ impl Workspace {
             Intent::NewSession => self.create_session(self.active, None, tx),
             Intent::CreateOn(host, name) => self.create_session(host, name, tx),
             Intent::SwitchHost(host) => { self.close_panel(tx); self.activate_host(host, tx); }
-            Intent::MovePaneTo(id) => self.move_pane_to_tab(&id, tx),
+            Intent::MovePaneTo(id) => self.choose_pane_destination(&id, tx),
             Intent::ChooseHost(query) => {
                 let title = if query.is_empty() {
                     "Create session on…".to_owned()
@@ -1611,6 +1613,7 @@ impl Workspace {
             }
             Intent::Sidebar => self.toggle_sidebar(),
             Intent::Settings => {
+                self.cancel_pane_drag(false);
                 self.leave_install_dialog();
                 self.bindings.sequence.clear();
                 self.reload_shortcuts();
@@ -1997,6 +2000,7 @@ impl Workspace {
             &[],
         );
         panel.target = target;
+        self.cancel_pane_drag(false);
         // Asked from the switcher: cancelling goes back to it.
         panel.back = self
             .panel
@@ -2039,6 +2043,7 @@ impl Workspace {
     }
 
     pub fn open_panel(&mut self, kind: PanelKind, title: &str, fields: &[(&str, &str, &str)]) {
+        self.cancel_pane_drag(false);
         self.leave_install_dialog();
         self.bindings.sequence.clear();
         for term in self.terminals.values_mut() {
@@ -2256,6 +2261,12 @@ impl Workspace {
     pub fn submit(&mut self, tx: &mut Tx) {
         let Some(panel) = &self.panel else { return };
         let kind = panel.kind.clone();
+        if let PanelKind::MovePane(source) = &kind
+            && let Err(reason) = self.move_source_model(source)
+        {
+            self.notify(reason.message());
+            return;
+        }
         let values: Vec<String> = panel
             .inputs
             .iter()

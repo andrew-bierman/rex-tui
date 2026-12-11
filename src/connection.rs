@@ -19,6 +19,7 @@ pub mod activity;
 pub mod clipboard;
 pub mod directory;
 pub mod downloads;
+pub mod layout_requests;
 mod prefetch;
 pub mod server_info;
 mod status_sweep;
@@ -487,6 +488,8 @@ impl HostModel {
 }
 
 pub enum HostCommand {
+    Layout(Box<layout_requests::Request>),
+    Balance(Vec<layout_requests::Request>),
     /// A person's confirmed, single attempt on this connection only. Never replayed.
     StopServer {
         epoch: u64,
@@ -1843,6 +1846,7 @@ async fn run_host(
                     Ok(HostCommand::Keymap(new)) => keymap = Some(new),
                     Ok(HostCommand::Identify) => server_reads.want(),
                     Ok(HostCommand::Ticket { reply, .. }) => { let _ = reply.send(Err("Host is reconnecting".into())); }
+                    Ok(HostCommand::Layout(_) | HostCommand::Balance(_)) => layout_disconnected(shared),
                     Ok(HostCommand::Claim { .. } | HostCommand::PerformReply { .. }) => {}
                     Ok(HostCommand::ListDir(request)) => directory::finish(shared, &request, Err(directory::Failure::Disconnected)),
                     Ok(HostCommand::Download(request)) => downloads::refuse(shared, *request, crate::download::Failure::Disconnected),
@@ -1881,6 +1885,7 @@ async fn run_host(
                 HostCommand::Download(request) => {
                     downloads::refuse(shared, *request, crate::download::Failure::Disconnected)
                 }
+                HostCommand::Layout(_) | HostCommand::Balance(_) => layout_disconnected(shared),
                 // Confirmed, but the connection failed before it was read: say so, since
                 // the dialog has already closed.
                 HostCommand::StopServer { .. } => shared.update(|m| {
@@ -1894,6 +1899,15 @@ async fn run_host(
             }
         }
     }
+}
+
+fn layout_disconnected(shared: &Shared) {
+    shared.update(|m| {
+        // A queued edit must not overwrite an unconsumed outcome for the edit
+        // that was already in flight when this connection failed.
+        m.notice
+            .get_or_insert_with(|| layout_requests::Unavailable::Disconnected.message().into());
+    });
 }
 
 fn reject_navigation(shared: &Shared, id: u64) {
@@ -2015,6 +2029,67 @@ async fn after_request(
     Ok(())
 }
 
+/// An empty notice means the server acknowledged the change. Transport errors leave its
+/// outcome unknown. Both paths share the same captured-target validation and wire payload.
+async fn send_layout_request(
+    edit: &layout_requests::Request,
+    control: &mut Client,
+    shared: &Shared,
+) -> Result<Option<String>> {
+    if let Err(reason) = edit.validate(&shared.model.lock().expect("host model")) {
+        return Ok(Some(reason.message().into()));
+    }
+    let (method, payload) = edit.wire();
+    if let Err(error) = request(control, method, payload).await {
+        if let Some(api) = error
+            .downcast_ref::<rexrs::Error>()
+            .and_then(rexrs::Error::api)
+        {
+            let message = crate::download::display_text(&api.to_string());
+            return Ok(Some(format!(
+                "The server refused the layout change ({message})."
+            )));
+        }
+        return Err(error).context(
+            "Layout change outcome is unknown because no reply was confirmed. Check the layout after reconnecting",
+        );
+    }
+    Ok(None)
+}
+
+async fn balance_splits(
+    edits: &[layout_requests::Request],
+    control: &mut Client,
+    shared: &Shared,
+    state: &mut ControlState,
+) -> Result<()> {
+    let stopped = |acknowledged| {
+        format!(
+            "Balance splits stopped after the server acknowledged {acknowledged} of {} boundaries.",
+            edits.len()
+        )
+    };
+    for (acknowledged, edit) in edits.iter().enumerate() {
+        if let Some(reason) = send_layout_request(edit, control, shared)
+            .await
+            .with_context(|| stopped(acknowledged))?
+        {
+            shared.update(|m| m.notice = Some(format!("{} {reason}", stopped(acknowledged))));
+            return Ok(());
+        }
+        refresh(control, shared, state, edit.session())
+            .await
+            .with_context(|| {
+                format!(
+                    "{} The updated layout could not be read.",
+                    stopped(acknowledged + 1)
+                )
+            })?;
+    }
+    shared.update(|m| m.notice = None);
+    Ok(())
+}
+
 async fn handle_command(
     command: HostCommand,
     control: &mut Client,
@@ -2117,6 +2192,16 @@ async fn handle_command(
                 m.notice = None;
             });
         }
+        HostCommand::Layout(edit) => {
+            if let Some(notice) = send_layout_request(&edit, control, shared).await? {
+                shared.update(|m| m.notice = Some(notice));
+            } else {
+                after_request(control, shared, workers, state, Some(edit.session()))
+                    .await
+                    .context("The server accepted the layout change. The updated layout could not be read")?;
+            }
+        }
+        HostCommand::Balance(edits) => balance_splits(&edits, control, shared, state).await?,
         HostCommand::Request { method, payload } => {
             let session_id = payload["session_id"].as_str().map(str::to_owned);
             request(control, &method, payload).await?;

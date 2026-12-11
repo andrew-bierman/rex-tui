@@ -242,13 +242,10 @@ fn client_plans(groups: &[(Identity, Vec<usize>)], bound: &[Bound<'_>]) -> Vec<P
     let mut plans = Vec::new();
     let defaults = rex_rune::keymap::defaults().bindings;
     for spec in actions::SPECS {
-        // Supported actions are discoverable unbound. Aliases and unsupported spellings
-        // appear only when bound; diagnostics continue to explain unsupported bindings.
+        // Aliases only appear when bound. Unavailable actions still explain their status.
         let alias = super::compatibility::alias(spec.name).is_some();
         let unsupported = super::compatibility::unsupported(spec.name);
-        if (alias || unsupported.is_some())
-            && !groups.iter().any(|((name, _), _)| name == spec.name)
-        {
+        if alias && !groups.iter().any(|((name, _), _)| name == spec.name) {
             continue;
         }
         let argument = argument(spec);

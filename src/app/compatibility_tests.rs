@@ -192,7 +192,12 @@ fn resize_uses_server_ratio_and_amount_and_balance_does_not_invent_a_layout() {
         "no border above or below this pane"
     );
     run(&mut ws, "pane.balance", Value::Null);
-    assert_eq!(requests(&rx)[0].2["ratio"], 0.5);
+    let Ok(HostCommand::Balance(edits)) = rx.try_recv() else {
+        panic!("expected one balance command");
+    };
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].wire().1["ratio"], 0.5);
+    assert!(rx.try_recv().is_err());
     run(&mut ws, "pane.move.right", Value::Null);
     assert_eq!(
         requests(&rx)[0].2,
@@ -201,9 +206,75 @@ fn resize_uses_server_ratio_and_amount_and_balance_does_not_invent_a_layout() {
 }
 
 #[test]
-fn balance_sends_one_third_for_a_three_column_chain_and_keeps_the_server_view() {
+fn configured_resize_steps_each_axis_from_the_latest_report_and_forwards_unbound_arrows() {
+    let (mut ws, rx) = tabbed_workspace("split");
+    let (sender, sent) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:b", &sender, b"prompt");
+    ws.local_keymap = actions::resolve(&Overrides::parse(&json!([
+        {"keys":"h","action":"pane.resize","args":{"direction":"left"}},
+        {"keys":"l","action":"pane.resize","args":{"direction":"right"}},
+        {"keys":"k","action":"pane.resize","args":{"direction":"up"}},
+        {"keys":"j","action":"pane.resize","args":{"direction":"down"}},
+        {"keys":"u","action":"pane.resize","args":{"direction":"right","amount":10}},
+    ])));
+    let mut rt = runtime(ws);
+    let apply = |rt: &mut Runtime<Workspace>, direction, ratio| {
+        rt.update(|ws, _| {
+            let layer = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].layers[0];
+            let split = layer.layout.as_mut().unwrap().split.as_mut().unwrap();
+            split.direction = direction;
+            split.ratio = ratio;
+        });
+    };
+    use rexrs::api::Direction::{Horizontal, Vertical};
+    for (axis, ratio, key, expected) in [
+        (Horizontal, 0.60, "l", Some(0.65)),
+        (Horizontal, 0.60, "l", Some(0.65)),
+        (Horizontal, 0.65, "l", Some(0.70)),
+        (Horizontal, 0.60, "h", Some(0.55)),
+        (Horizontal, 0.60, "u", Some(0.70)),
+        (Vertical, 0.60, "j", Some(0.65)),
+        (Vertical, 0.60, "k", Some(0.55)),
+        (Vertical, 0.60, "l", None),
+        (Vertical, 0.90, "j", None),
+        (Vertical, 0.10, "k", None),
+    ] {
+        apply(&mut rt, axis, ratio);
+        press(&mut rt, Key::Text(key.into()));
+        let requests = requests(&rx);
+        if let Some(expected) = expected {
+            assert_eq!(requests.len(), 1, "{key}");
+            assert_eq!(requests[0].0, "session.resize_pane");
+            assert_eq!(requests[0].2["before_block_id"], "block:b");
+            assert_eq!(requests[0].2["after_block_id"], "block:c");
+            assert_eq!(
+                requests[0].2["direction"],
+                if axis == Horizontal {
+                    "horizontal"
+                } else {
+                    "vertical"
+                }
+            );
+            assert!((requests[0].2["ratio"].as_f64().unwrap() - expected).abs() < 1e-10);
+        } else {
+            assert!(requests.is_empty(), "{key} at {ratio}");
+        }
+        assert!(sent_keys(&sent).is_empty());
+    }
+    for arrow in [Key::Left, Key::Right, Key::Up, Key::Down] {
+        press(&mut rt, arrow);
+        assert_eq!(sent_keys(&sent).len(), 1);
+        assert!(requests(&rx).is_empty());
+    }
+}
+
+#[test]
+fn balance_queues_the_three_column_chain_once_and_keeps_the_server_view() {
     let (mut ws, rx) = tabbed_workspace("split");
     let layer = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].layers[0];
+    layer
+        .blocks
+        .push(serde_json::from_value(json!({"block_id":"block:d"})).unwrap());
     layer.layout = Some(
         serde_json::from_value(json!({"split":{
             "direction":"horizontal", "ratio":0.5,
@@ -215,16 +286,31 @@ fn balance_sends_one_third_for_a_three_column_chain_and_keeps_the_server_view() 
     );
     let original = serde_json::to_value(ws.model().window()).unwrap();
     run(&mut ws, "pane.balance", Value::Null);
-    let calls = requests(&rx);
-    assert_eq!(calls.len(), 2);
-    assert!(calls.iter().all(|c| c.0 == "session.resize_pane"));
-    assert_eq!(
-        calls[0].2,
-        json!({"session_id":"s", "direction":"horizontal",
-        "before_block_id":"block:b", "after_block_id":"block:c", "ratio":1. / 3.})
-    );
-    assert_eq!(calls[1].2["ratio"], 0.5);
+    let Ok(HostCommand::Balance(edits)) = rx.try_recv() else {
+        panic!("expected one balance command");
+    };
+    assert!(rx.try_recv().is_err());
+    assert_eq!(edits.len(), 2);
+    for (edit, (before, after)) in edits
+        .iter()
+        .zip([("block:b", "block:c"), ("block:c", "block:d")])
+    {
+        assert_eq!(
+            edit.wire(),
+            (
+                "session.resize_pane",
+                json!({
+                    "session_id":"s", "direction":"horizontal", "before_block_id":before,
+                    "after_block_id":after, "ratio":0.5
+                })
+            )
+        );
+    }
     assert_eq!(serde_json::to_value(ws.model().window()).unwrap(), original);
+
+    let (mut single, rx) = tabbed_workspace("single");
+    run(&mut single, "pane.balance", Value::Null);
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]
@@ -245,6 +331,85 @@ fn move_to_tab_rejects_current_foreign_and_missing_windows() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, "session.move_block");
     assert_eq!(calls[0].2["session_id"], "s");
+}
+
+#[test]
+fn move_chooser_keeps_the_opening_pane_after_focus_changes() {
+    let (mut ws, rx) = tabbed_workspace("split");
+    run(&mut ws, "pane.move_to_tab", Value::Null);
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+        Some("block:c".into());
+    ws.submit(&mut rune::Tx::default());
+    assert_eq!(
+        requests(&rx)[0].2,
+        json!({"session_id":"s","block_id":"block:b","anchor_block_id":"block:a",
+            "direction":"horizontal","side":"after"})
+    );
+
+    run(&mut ws, "pane.move_to_tab", Value::Null);
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+        Some("block:b".into());
+    run(&mut ws, "pane.move_to_tab", json!({"window_id":"single"}));
+    assert_eq!(requests(&rx)[0].2["block_id"], "block:b");
+}
+
+#[test]
+fn move_chooser_refuses_an_unavailable_source() {
+    for (change, notice) in [
+        ("reconnect", "connection changed"),
+        ("relocate", "layout changed"),
+        ("disconnect", "host is disconnected"),
+    ] {
+        let (mut ws, rx) = tabbed_workspace("split");
+        run(&mut ws, "pane.move_to_tab", Value::Null);
+        let model = &mut ws.hosts[0].model;
+        match change {
+            "reconnect" => model.connection_epoch += 1,
+            "relocate" => {
+                let window = &mut model.views.get_mut("s").unwrap().windows[1];
+                let block = window.layers[0].blocks.remove(0);
+                window.layers.push(rexrs::api::session::Layer {
+                    kind: "floating".into(),
+                    layer_id: Some("float".into()),
+                    blocks: vec![block],
+                    ..Default::default()
+                });
+            }
+            "disconnect" => model.connected = false,
+            _ => unreachable!(),
+        }
+        ws.submit(&mut rune::Tx::default());
+        assert!(rx.try_recv().is_err(), "no action after {change}");
+        assert!(ws.notices.last().unwrap().text.contains(notice));
+    }
+}
+
+#[test]
+fn move_chooser_refuses_to_replace_a_vanished_keyboard_row() {
+    let (mut ws, rx) = tabbed_workspace("split");
+    let windows = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows;
+    let mut other = windows[0].clone();
+    other.window_id = Some("replacement".into());
+    other.layers[0].blocks[0].block_id = Some("block:d".into());
+    windows.push(other);
+    run(&mut ws, "pane.move_to_tab", Value::Null);
+    assert_eq!(ws.entries()[0].id.as_deref(), Some("single"));
+    ws.hosts[0]
+        .model
+        .views
+        .get_mut("s")
+        .unwrap()
+        .windows
+        .remove(0);
+    ws.submit(&mut rune::Tx::default());
+    assert!(rx.try_recv().is_err());
+    assert!(
+        ws.notices
+            .last()
+            .unwrap()
+            .text
+            .contains("no longer in the list")
+    );
 }
 
 #[test]
@@ -285,7 +450,7 @@ fn rename_close_others_and_move_to_tab_use_existing_pane_and_confirmation_paths(
     run(&mut ws, "pane.move_to_tab", Value::Null);
     assert!(matches!(
         ws.panel.as_ref().unwrap().kind,
-        PanelKind::MovePane
+        PanelKind::MovePane(_)
     ));
     assert_eq!(ws.entries().len(), 1);
     ws.submit(&mut rune::Tx::default());
@@ -338,11 +503,7 @@ fn unsupported_actions_are_explicit_in_problems_and_dispatch_without_side_effect
     let overrides = Overrides::parse(&json!([{"keys":"ctrl+alt+q","action":name}]));
     let map = actions::resolve(&overrides);
     assert_eq!(map.diagnostics.len(), 1);
-    assert!(
-        map.diagnostics[0]
-            .message
-            .contains("recognized but not supported")
-    );
+    assert!(map.diagnostics[0].message.contains(compatibility::NEW_TAB));
     assert!(!map.diagnostics[0].message.contains("unknown action"));
     let (mut ws, rx) = tabbed_workspace("split");
     run(&mut ws, name, Value::Null);
@@ -433,7 +594,11 @@ fn modes_route_keys_sequences_blocked_keys_exclusive_misses_and_escape() {
         press(&mut rt, Key::Text("g".into()));
         assert_eq!(rt.state.bindings.sequence.depth, 1);
         press(&mut rt, Key::Text("g".into()));
-        assert_eq!(requests(&rx)[0].0, "session.resize_pane");
+        let Ok(HostCommand::Balance(edits)) = rx.try_recv() else {
+            panic!("expected balance from the configured sequence");
+        };
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].wire().1["ratio"], 0.5);
         press(&mut rt, Key::Escape);
         assert!(rt.state.bindings.modes.is_empty());
         assert!(
@@ -658,10 +823,56 @@ fn server_bindings_get_the_same_unsupported_diagnostic_exactly_once() {
     actions::diagnose_compatibility(&mut map);
     actions::diagnose_compatibility(&mut map);
     assert_eq!(map.diagnostics.len(), 1);
+    assert!(map.diagnostics[0].message.contains(compatibility::NEW_TAB));
+}
+
+#[test]
+fn unavailable_new_tab_action_keeps_its_reason_and_keys_and_leaves_the_only_pane_open() {
+    let name = compatibility::MOVE_TO_NEW_TAB;
+    let (mut ws, rx) = tabbed_workspace("single");
+    let (sender, sent) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"running shell");
+    ws.local_keymap = actions::resolve(&Overrides::parse(&json!([
+        {"keys":"q","action":name}
+    ])));
+    let mut rt = runtime(ws);
+    let rows = rt.state.command_entries("move pane to new tab");
+    let row = rows
+        .iter()
+        .find(|row| row.id.as_deref() == Some(name))
+        .unwrap();
+    assert!(!row.enabled);
+    assert_eq!(row.unavailable, Some(compatibility::NEW_TAB));
+    assert_eq!(row.detail, "Q");
+    assert_eq!(
+        rt.state.command_entries("move pane to tab")[0].label,
+        "Move pane to tab…"
+    );
+
+    let original = rt.state.model().view().unwrap().clone();
+    press(&mut rt, Key::Text("q".into()));
+    assert!(requests(&rx).is_empty());
+    assert!(sent_keys(&sent).is_empty());
+    assert_eq!(rt.state.focused_block().as_deref(), Some("block:a"));
+    assert_eq!(json!(rt.state.model().view().unwrap()), json!(original));
     assert!(
-        map.diagnostics[0]
-            .message
-            .contains("recognized but not supported")
+        rt.elements()
+            .iter()
+            .any(|el| el.text.as_deref() == Some(compatibility::NEW_TAB))
+    );
+    press(&mut rt, Key::Text("a".into()));
+    assert_eq!(sent_keys(&sent).len(), 1);
+
+    let shortcuts = crate::app::shortcuts_page::rows(rt.state.effective_keymap(), &[], &[]);
+    let listing = crate::app::shortcuts_page::listing(shortcuts, "move pane to new tab");
+    let matching = listing.rows.iter().find(|row| row.action == name).unwrap();
+    assert!(!matching.recordable);
+    assert_eq!(matching.keys, [vec![vec!["Q".to_owned()]]]);
+    assert!(
+        matching
+            .notes
+            .iter()
+            .any(|note| note == compatibility::NEW_TAB)
     );
 }
 
@@ -678,7 +889,8 @@ fn shortcuts_show_unbound_supported_actions_without_pretending_unsupported_ones_
     assert!(words.iter().any(|s| s == "Not set"));
     assert!(has(&rt, "shortcut:client.config.reload"));
     assert!(has(&rt, "shortcut:pane.resize:left"));
-    assert!(!has(&rt, "shortcut:pane.move_to_new_tab"));
+    assert!(has(&rt, "shortcut:pane.move_to_new_tab"));
+    assert!(words.iter().any(|s| s == compatibility::NEW_TAB));
     if let Some(mut camera) = super::pane_verb_tests::Camera::new() {
         camera.snap(&mut rt, "issue44-shortcuts");
     }
