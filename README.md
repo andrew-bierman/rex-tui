@@ -122,3 +122,14 @@ See the [contribution guide](CONTRIBUTING.md) for reporting bugs, proposing chan
 Built with [Ratatui](https://ratatui.rs/) and forked from [Rex Rune](https://github.com/shuv1337/rex-rune). The [upstream sync guide](tui/README.md#releases-and-upstream-sync) covers shared core updates. The repository also hosts an [alpha Qt Quick client](qt/README.md).
 
 Project code is released under the [MIT License](LICENSE). See the [vendored dependency notes](docs/building.md#vendored-dependencies) and [icon notices](resources/icons/README.md) for licenses and attribution.
+
+## End-to-end tests on Linux
+
+Run `scripts/e2e` with the Rust and Zig versions in `mise.toml`, a C++17 toolchain,
+make, Qt 6.7+ (qmake6, Quick Controls, DBus and QtTest), Python 3.11+ and uv.
+The first build fetches dependencies including pyte for terminal screen decoding.
+The suite builds both clients and their Rust backend. It changes and cancels
+preferences in offscreen Qt, reopens the saved workspace, then exercises host filtering,
+command search, shortcut reload and detach in a private pseudo-terminal.
+It uses a disconnected host in a temporary profile. No Rex installation,
+running session, desktop or credentials are needed.

@@ -1,0 +1,33 @@
+name: Client E2E
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Drive the Qt and terminal clients in private workspaces
+        run: |
+          docker run --rm --mount "type=bind,src=$PWD,dst=/source,readonly" \
+            archlinux:base-devel bash -euc '
+              pacman -Syu --noconfirm --needed git mise python uv qt6-base qt6-declarative
+              useradd --create-home builder
+              cp -a /source /build
+              chown -R builder:builder /build
+              cd /build
+              runuser -u builder -- bash -euc "
+                mise trust
+                mise install
+                mise exec -- scripts/e2e
+              "
+            '
