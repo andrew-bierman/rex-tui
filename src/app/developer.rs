@@ -48,17 +48,20 @@ fn on_path(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 
 pub(super) fn resolve(path: Option<&str>) -> Option<PathBuf> {
     resolve_with(path, || {
-        rex_rune::platform::tools::off_path(&format!("rex{}", env::consts::EXE_SUFFIX))
+        env::var_os("PATH")
+            .and_then(|dirs| on_path(env::split_paths(&dirs)))
+            .or_else(|| {
+                rex_rune::platform::tools::off_path(&format!("rex{}", env::consts::EXE_SUFFIX))
+                    .filter(|p| candidate(p))
+            })
     })
 }
 
-fn resolve_with(path: Option<&str>, off_path: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+fn resolve_with(path: Option<&str>, discover: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     if let Some(path) = path {
         return Some(PathBuf::from(path)).filter(|p| candidate(p));
     }
-    env::var_os("PATH")
-        .and_then(|dirs| on_path(env::split_paths(&dirs)))
-        .or_else(|| off_path().filter(|p| candidate(p)))
+    discover()
 }
 
 // Only parse a small JSON reply, never presenting stderr or arbitrary diagnostic text.
@@ -134,13 +137,20 @@ async fn inspect(path: Option<PathBuf>) -> Report {
 #[cfg(test)]
 pub(super) type ProbeUpdate = Box<dyn FnOnce(&mut Workspace, &mut rune::Tx) + Send>;
 
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct ProbeFixture {
+    pub search_dir: PathBuf,
+    pub updates: flume::Sender<ProbeUpdate>,
+}
+
 impl Workspace {
     pub(super) fn check_rex_cli(&mut self) {
         if self.developer.checking {
             return;
         }
         #[cfg(test)]
-        let Some(updates) = self.developer_probe_updates.clone() else {
+        let Some(fixture) = self.developer_probe_fixture.clone() else {
             return;
         };
         #[cfg(not(test))]
@@ -155,9 +165,10 @@ impl Workspace {
             .spawn(move || {
                 #[cfg(not(test))]
                 let executable = resolve(path.as_deref());
-                // The fixture supplies its own PATH and has no user-bin or bundle candidates.
                 #[cfg(test)]
-                let executable = resolve_with(path.as_deref(), || None);
+                let executable = resolve_with(path.as_deref(), || {
+                    on_path(std::iter::once(fixture.search_dir))
+                });
                 let result = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -170,7 +181,7 @@ impl Workspace {
                 #[cfg(not(test))]
                 handle.update(update);
                 #[cfg(test)]
-                let _ = updates.send(Box::new(update));
+                let _ = fixture.updates.send(Box::new(update));
             })
             .is_err()
         {

@@ -1,6 +1,10 @@
 //! Settings navigation: the sidebar and its search, sub-pages, and Back and Forward.
 use super::*;
-use crate::app::{developer::ProbeUpdate, panel::SettingsSection, platform::fake_rex};
+use crate::app::{
+    developer::{ProbeFixture, ProbeUpdate},
+    panel::SettingsSection,
+    platform::fake_rex,
+};
 use std::{fs, path::Path, time::Duration};
 
 fn settle(rt: &mut Runtime<Workspace>) {
@@ -753,9 +757,13 @@ fn click_developer_control(rt: &mut Runtime<Workspace>, key: &str) {
 fn developer_shows_missing_cli_and_copies_only_local_fields() {
     use rex_rune::platform::local;
 
-    let mut rt = settings(2, (1024., 700.));
+    let mut ws = workspace_hosts(2);
+    let sent = capture_host(&mut ws, 0);
+    ws.perform(Intent::Settings, &mut rune::Tx::default());
+    let mut rt = runtime_at(ws, (1024., 700.));
     let clipboard = rune::clipboard::memory();
     rt.use_clipboard(&clipboard);
+    settle(&mut rt);
     click(&mut rt, "settings-section:developer");
     settle(&mut rt);
     assert_eq!(title(&rt), "Developer");
@@ -848,6 +856,7 @@ fn developer_shows_missing_cli_and_copies_only_local_fields() {
         }
         assert!(developer_words(&rt).iter().any(|text| text == uri));
         click_developer_control(&mut rt, "developer-endpoint");
+        assert!(sent.is_empty(), "Copy sent a host command");
         let copied = clipboard.text().unwrap();
         assert_eq!(copied.as_str(), uri);
         let path = Path::new(endpoint.strip_prefix("unix://").unwrap());
@@ -907,16 +916,10 @@ fn choose_developer_executable(rt: &mut Runtime<Workspace>, path: &str) {
 
 #[test]
 fn developer_open_and_refresh_inspect_only_private_cli_fixtures() {
-    const FIXTURE: &str = "REX_DEVELOPER_WORKER_FIXTURE";
-    if let Some(root) = std::env::var_os(FIXTURE) {
-        exercise_developer_worker(Path::new(&root));
-        return;
-    }
+    use sha2::{Digest, Sha256};
     let root = crate::app::scratch::Folder::new("developer-worker");
     let bin = root.join("path");
-    let user_bin = root.join("user-bin");
     fs::create_dir(&bin).unwrap();
-    fs::create_dir(&user_bin).unwrap();
     for executable in [bin.join("rex"), root.join("override rex")] {
         let reply = r#"{"version":"v1.2.3-test","api_revision":13,"commit":"abcdef123456","token":"fixture-json-secret"}"#;
         if !fake_rex(&executable, reply) {
@@ -939,32 +942,13 @@ if [ -f "$0.fail" ]; then exit 9; fi
         response.push(".reply");
         fs::write(response, reply).unwrap();
     }
-    let name = concat!(
-        module_path!(),
-        "::developer_open_and_refresh_inspect_only_private_cli_fixtures"
-    );
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
-        .env(FIXTURE, root.path())
-        .env("PATH", bin)
-        .env("XDG_BIN_HOME", user_bin)
-        .env("REX_SERVER", "unix:///fixture-environment-secret.sock")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-fn exercise_developer_worker(root: &Path) {
-    use sha2::{Digest, Sha256};
     let mut ws = workspace();
     let sent = capture_host(&mut ws, 0);
     let (replies, updates) = flume::unbounded();
-    ws.developer_probe_updates = Some(replies);
+    ws.developer_probe_fixture = Some(ProbeFixture {
+        search_dir: bin,
+        updates: replies,
+    });
     ws.perform(Intent::Settings, &mut rune::Tx::default());
     let mut rt = runtime_at(ws, (1024., 700.));
     let clipboard = rune::clipboard::memory();
@@ -1008,13 +992,20 @@ fn exercise_developer_worker(root: &Path) {
 
     let cli = root.join("path/rex");
     let digest = format!("{:x}", Sha256::digest(fs::read(&cli).unwrap()));
-    for (key, value) in [
-        ("developer-path", cli.to_str().unwrap()),
-        ("developer-version", "v1.2.3-test"),
-        ("developer-hash", &digest),
-        ("developer-revision", "13"),
-        ("developer-commit", "abcdef123456"),
+    let words = developer_words(&rt);
+    for (label, key, value) in [
+        ("Path", "developer-path", cli.to_str().unwrap()),
+        ("Version", "developer-version", "v1.2.3-test"),
+        ("SHA-256", "developer-hash", &digest),
+        ("API revision", "developer-revision", "13"),
+        ("Commit", "developer-commit", "abcdef123456"),
     ] {
+        assert!(
+            words
+                .windows(2)
+                .any(|pair| pair[0] == label && pair[1] == value),
+            "expected {label} to display {value:?} in {words:?}"
+        );
         click_developer_control(&mut rt, key);
         assert_eq!(clipboard.text().unwrap().as_str(), value);
     }
@@ -1094,9 +1085,7 @@ fn exercise_developer_worker(root: &Path) {
     }
     assert_eq!(fs::read_to_string(&calls).unwrap(), invocation.repeat(6));
 
-    fs::remove_file(&cli).unwrap();
-    fs::remove_file(&calls).unwrap();
-    fs::remove_file(&reply_path).unwrap();
+    fs::rename(&cli, root.join("retired rex")).unwrap();
     click_developer_control(&mut rt, "developer-refresh");
     finish_developer_probe(&mut rt, &updates);
     assert!(
@@ -1107,7 +1096,7 @@ fn exercise_developer_worker(root: &Path) {
     for key in ["developer-path", "developer-version", "developer-hash"] {
         assert!(!has(&rt, key));
     }
-    assert!(!calls.exists());
+    assert_eq!(fs::read_to_string(&calls).unwrap(), invocation.repeat(6));
 
     // An executable candidate can still be unreadable to the inspecting user.
     fs::rename(overrides, &cli).unwrap();
