@@ -70,6 +70,15 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) ->
     if !input.repeat {
         s.bindings.consumed.remove(&identity);
     }
+    // A modal may consume a press before the workspace sees it. Its repeat
+    // must not become a new shortcut after the modal disappears.
+    if input.repeat
+        && !global_only
+        && !s.bindings.consumed.contains_key(&identity)
+        && !s.forwarded.contains_key(&identity)
+    {
+        return true;
+    }
     if input.repeat && s.bindings.consumed.get(&identity) == Some(&true) {
         return true;
     }

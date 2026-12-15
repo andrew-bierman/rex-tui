@@ -354,6 +354,38 @@ fn diagnostics_held_navigation_does_not_run_a_workspace_binding_after_dismissal(
 }
 
 #[test]
+fn diagnostics_held_text_and_return_cannot_start_shortcuts_after_close() {
+    for (code, key, base, binding) in [
+        (Code::KeyX, Key::Text("x".into()), Some('x'), "x"),
+        (Code::Enter, Key::Enter, None, "enter"),
+    ] {
+        let mut ws = workspace();
+        ws.local_keymap = actions::resolve(&Overrides::parse(
+            &json!([{"keys":binding,"action":"client.settings"}]),
+        ));
+        let mut rt = runtime(ws);
+        comma(&mut rt, false, true);
+        settle(&mut rt);
+        press(&mut rt, Key::Tab);
+        let event = KeyEvent {
+            key,
+            mods: Mods::default(),
+        };
+        physical(&mut rt, code, event.clone(), base, (true, false));
+        click(&mut rt, "close-diagnostics");
+        for edge in [(true, true), (false, false)] {
+            physical(&mut rt, code, event.clone(), base, edge);
+            assert!(rt.state.panel.is_none());
+        }
+        physical(&mut rt, code, event, base, (true, false));
+        assert!(matches!(
+            rt.state.panel.as_ref().map(|p| &p.kind),
+            Some(PanelKind::Settings)
+        ));
+    }
+}
+
+#[test]
 fn diagnostics_releases_reach_the_pane_that_received_the_press() {
     let (mut ws, host) = tabbed_workspace("split");
     let (sender, terminal) = flume::unbounded();
