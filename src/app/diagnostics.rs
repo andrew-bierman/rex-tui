@@ -1,17 +1,21 @@
-//! Local Diagnostics. The dialog owns its selection and reads only cached facts.
+//! Local Diagnostics. The dialog owns its selection and shows static placeholders.
 use super::{
     dialogs::{modal_frame, title},
     panel::PanelKind,
-    settings_kit::{button, footnote},
+    settings_kit::{button, footnote, on_return},
     theme::*,
     widgets::{Pill, glyph},
     workspace::Workspace,
 };
-use rune::{Cursor, El, Icon, ScrollSpec, col, row, text};
+use rune::{Cursor, El, Icon, ScrollSpec, col, el, row, text};
 use rune_kit::IconButton;
 
 pub const ACTION: &str = "app.diagnostics";
 const HEADER: f32 = 56.;
+const PAGE_PADDING: f32 = 20.;
+const SCROLL: ScrollSpec = ScrollSpec {
+    stick_bottom: false,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Section {
@@ -55,41 +59,16 @@ impl Section {
         }
     }
 
-    fn fact(self, s: &Workspace) -> (&'static str, String) {
-        let connected = s
-            .hosts
-            .get(s.active)
-            .map(|h| &h.model)
-            .filter(|m| m.connected);
+    fn details(self) -> &'static str {
         match self {
-            Self::Binary => (
-                "Rex Rune version",
-                rex_rune::format_version(env!("CARGO_PKG_VERSION")),
-            ),
-            Self::Server => (
-                "Connection",
-                if connected.is_some() {
-                    "Connected"
-                } else {
-                    "Disconnected"
-                }
-                .into(),
-            ),
-            Self::Api => (
-                "API revision",
-                connected
-                    .filter(|m| m.protocol.api_revision > 0)
-                    .map_or_else(
-                        || "Not reported".into(),
-                        |m| m.protocol.api_revision.to_string(),
-                    ),
-            ),
-            Self::Hosts => ("Saved hosts", s.settings.hosts.len().to_string()),
-            Self::Network => ("Recording", "Off".into()),
-            Self::Rendering => (
-                "Interface zoom",
-                format!("{:.0}%", s.settings.ui_scale * 100.),
-            ),
+            Self::Binary => "Binary provenance and build details are planned for this section.",
+            Self::Server => "Server reports and runtime details are planned for this section.",
+            Self::Api => {
+                "Protocol capabilities and request inspection are planned for this section."
+            }
+            Self::Hosts => "Connection configuration and status are planned for this section.",
+            Self::Network => "Traffic recording and inspection are planned for this section.",
+            Self::Rendering => "Frame timing and GPU diagnostics are planned for this section.",
         }
     }
 }
@@ -103,7 +82,7 @@ pub struct Dialog {
 pub fn open(s: &mut Workspace) {
     s.open_panel(
         PanelKind::Diagnostics(Dialog {
-            section: Section::Binary,
+            section: Section::Server,
             inspector: false,
         }),
         "Diagnostics",
@@ -117,15 +96,19 @@ fn sidebar(current: Section, width: f32) -> El {
         .h_full()
         .padding(8.)
         .gap(2.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
+        .scroll(SCROLL)
         .role("tablist")
         .label("Diagnostics")
         .focus_group();
     for section in Section::ALL {
         let (name, _, icon) = section.heading();
         let selected = current == section;
+        let select = move |s: &mut Workspace, _: &mut rune::Tx| {
+            if let Some(PanelKind::Diagnostics(d)) = s.panel.as_mut().map(|p| &mut p.kind) {
+                d.section = section;
+            }
+        };
+        let indicator = el().size(3., 16.).radius(1.5);
         let item = row()
             .key(format!("diagnostics:{name}"))
             .role("tab")
@@ -140,10 +123,11 @@ fn sidebar(current: Section, width: f32) -> El {
             .focusable(true)
             .focus_selected(selected)
             .focus_ring(2., 0., rgb(accent()))
-            .on_press(move |s: &mut Workspace| {
-                if let Some(PanelKind::Diagnostics(d)) = s.panel.as_mut().map(|p| &mut p.kind) {
-                    d.section = section;
-                }
+            .on_press_tx(select)
+            .child(if selected {
+                indicator.key("diagnostics-selection").fill(rgb(accent()))
+            } else {
+                indicator
             })
             .child(glyph(
                 icon,
@@ -158,7 +142,8 @@ fn sidebar(current: Section, width: f32) -> El {
                     .shrink(),
             );
         list = list.child(if selected {
-            item.fill(white(0.09)).autofocus()
+            // Rune's restricted Tab order includes controls with a key handler.
+            on_return(item.fill(white(0.09)).autofocus(), select)
         } else {
             item.hover(white(0.05))
         });
@@ -170,7 +155,7 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
     let width = (viewport[0] - 24.).clamp(0., 960.);
     let height = (viewport[1] - 24.).clamp(HEADER, 600.);
     let nav = 152f32.min(width * 0.36);
-    let overlay = viewport[0] < 900.;
+    let overlay = width < 900.;
     let inspector = 280f32.min(width - nav);
     let (name, subtitle, _) = d.section.heading();
     let header = row()
@@ -186,7 +171,13 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
             col()
                 .grow(1.)
                 .min_w(0.)
-                .child(text(name).font(strong(15.)).color(rgb(ink())).truncate())
+                .child(
+                    text(name)
+                        .key("diagnostics-section-title")
+                        .font(strong(15.))
+                        .color(rgb(ink()))
+                        .truncate(),
+                )
                 .child(text(subtitle).font(ui(12.)).color(rgb(muted())).truncate()),
         )
         .child(button(
@@ -197,8 +188,10 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
                 "Show inspector"
             },
             Pill::Neutral,
-            |s, _| {
-                if let Some(PanelKind::Diagnostics(d)) = s.panel.as_mut().map(|p| &mut p.kind) {
+            |s, tx| {
+                if !tx.key_repeat()
+                    && let Some(PanelKind::Diagnostics(d)) = s.panel.as_mut().map(|p| &mut p.kind)
+                {
                     d.inspector = !d.inspector;
                 }
             },
@@ -211,6 +204,11 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
                 .key("close-diagnostics"),
         );
 
+    let mut page_text = footnote(d.section.summary()).key("diagnostics-page-text");
+    if overlay && d.inspector {
+        // Wrap in the exposed column while leaving the page surface in place.
+        page_text = page_text.max_w((width - nav - inspector - 2. * PAGE_PADDING).max(0.));
+    }
     let mut body = row()
         .w_full()
         .h(height - HEADER)
@@ -221,12 +219,12 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
                 .grow(1.)
                 .min_w(0.)
                 .h_full()
-                .padding(20.)
+                .padding(PAGE_PADDING)
                 .fill(rgb(ground()))
-                .children((!overlay || !d.inspector).then(|| footnote(d.section.summary()))),
+                .scroll(SCROLL)
+                .child(page_text),
         );
     if d.inspector {
-        let (label, value) = d.section.fact(s);
         let details = col()
             .key("diagnostics-inspector")
             .w(inspector)
@@ -234,8 +232,15 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
             .padding(16.)
             .gap(8.)
             .fill(rgb(card()))
-            .child(text(label).font(medium(13.)).color(rgb(muted())))
-            .child(text(value).font(strong(15.)).color(rgb(ink())).wrap());
+            .scroll(SCROLL)
+            .child(text("Inspector").font(medium(13.)).color(rgb(muted())))
+            .child(
+                text(d.section.details())
+                    .key("diagnostics-inspector-text")
+                    .font(ui(13.))
+                    .color(rgb(ink()))
+                    .wrap(),
+            );
         body = body.child(if overlay {
             details.absolute(width - inspector, 0.)
         } else {
@@ -247,6 +252,7 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
         col()
             .size(width, height)
             .clip_rounded(16.)
+            .on_key_up(super::input::on_key_up)
             .child(header)
             .child(body),
     )

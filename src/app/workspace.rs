@@ -92,8 +92,8 @@ pub struct Workspace {
     pub drag: Option<DividerDrag>,
     pub layer_drag: Option<LayerDrag>,
     pub(super) pane_drag: Option<super::pane_rearrange::PaneDrag>,
-    /// Keys whose press went to a terminal; only their releases follow.
-    pub forwarded: HashSet<super::bindings::Identity>,
+    /// The terminal that received each held key's press.
+    pub forwarded: HashMap<super::bindings::Identity, (HostId, String)>,
     pub bindings: super::bindings::State,
     pub local_keymap: rex_rune::keymap::Resolved,
     pub keymap_generation: u64,
@@ -325,7 +325,7 @@ impl Workspace {
             drag: None,
             layer_drag: None,
             pane_drag: None,
-            forwarded: HashSet::new(),
+            forwarded: HashMap::new(),
             bindings: Default::default(),
             local_keymap,
             keymap_generation: 0,

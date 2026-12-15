@@ -8,7 +8,7 @@
 
 - **Developer settings in Rex Rune (M5.1).** Inspect the local Rex CLI path, version, API revision, commit and SHA-256, and copy individual values or the active host’s local socket. Developer Mode adds the executable size. Under Executable → Change, choose a trusted absolute path for Developer and Integrations or leave it blank to search PATH, the user bin directory and bundled helpers. The version check disables autostart.
 
-- **Diagnostics dialog (M5.2).** Open Diagnostics from Commands or press Ctrl Shift , (Shift Command , on macOS). Browse six sections and toggle the inspector, which overlays the page in narrow windows. This first version shows basic local and cached details. Detailed reports, the API console and network recording are still to come.
+- **Diagnostics dialog (M5.2).** Open Diagnostics from Commands or press Ctrl Shift , (Shift Command , on macOS). Browse six sections with read-only placeholders, starting at Rex Server. The optional inspector docks when the dialog has at least 900 points of usable width and overlays the page in narrower windows.
 
 - **Terminal theme previews and appearance pairing (M2.9, M3.6).** Browse built-in and local themes by colour in Settings → Terminal → Colours, including Catppuccin Latte and Mocha. Choose separate Light and Dark themes or inherit the default. The compact switcher edits the active appearance when a pair is configured.
 

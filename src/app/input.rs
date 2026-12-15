@@ -341,14 +341,33 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
         tx.blur();
     }
     let code = tx.physical_key();
-    let action = if tx.key_repeat() {
+    let base = tx.key_base();
+    let repeat = tx.key_repeat();
+    let identity = Input {
+        event: ev,
+        code,
+        base,
+        repeat,
+    }
+    .identity();
+    if !repeat {
+        s.forwarded.remove(&identity);
+    }
+    let Some(block) = s.focused_block() else {
+        return true;
+    };
+    let target = s.term_key(&block);
+    // Repeats must follow a press sent to the same terminal.
+    if repeat && s.forwarded.get(&identity) != Some(&target) {
+        return true;
+    }
+    let action = if repeat {
         Action::Repeat
     } else {
         Action::Press
     };
-    let base = tx.key_base();
     let composes = s.option_composes(tx.alt_keys());
-    let Some(term) = s.active_terminal_mut() else {
+    let Some(term) = s.terminals.get_mut(&target) else {
         return true;
     };
     if !term.status().live {
@@ -368,15 +387,7 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
             }
         });
         s.last_keypress = Some(std::time::Instant::now());
-        s.forwarded.insert(
-            Input {
-                event: ev,
-                code,
-                base,
-                repeat: false,
-            }
-            .identity(),
-        );
+        s.forwarded.insert(identity, target);
     }
     true
 }
@@ -394,11 +405,15 @@ pub fn on_key_up(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     .identity();
     let consumed = s.bindings.consumed.remove(&identity).is_some();
-    if !s.forwarded.remove(&identity) {
-        return consumed || s.panel.is_none();
+    let target = s.forwarded.remove(&identity);
+    if s.panel.is_some() {
+        return consumed || target.is_some();
     }
     let composes = s.option_composes(tx.alt_keys());
-    if let Some(term) = s.active_terminal_mut()
+    if let Some(target) = target
+        && s.hosts[s.active].id == target.0
+        && s.model().focused() == Some(target.1.as_str())
+        && let Some(term) = s.terminals.get_mut(&target)
         && term.status().live
         && let Some(mut payload) = keys::payload(ev, code, base, Action::Release)
     {
