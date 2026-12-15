@@ -12,6 +12,7 @@ use rune_kit::IconButton;
 
 pub const ACTION: &str = "app.diagnostics";
 const HEADER: f32 = 56.;
+const PAGE_PADDING: f32 = 20.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Section {
@@ -217,6 +218,13 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
                 .key("close-diagnostics"),
         );
 
+    let summary = footnote(d.section.summary()).key("diagnostics-summary");
+    let summary = if d.inspector && overlay {
+        summary.max_w((width - nav - inspector - 2. * PAGE_PADDING).max(0.))
+    } else {
+        summary
+    };
+
     let mut body = row()
         .w_full()
         .h(height - HEADER)
@@ -227,9 +235,9 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
                 .grow(1.)
                 .min_w(0.)
                 .h_full()
-                .padding(20.)
+                .padding(PAGE_PADDING)
                 .fill(rgb(ground()))
-                .child(footnote(d.section.summary()).key("diagnostics-summary")),
+                .child(summary),
         );
     if d.inspector {
         let (label, value) = d.section.fact(s);

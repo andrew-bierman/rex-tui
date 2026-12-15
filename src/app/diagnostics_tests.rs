@@ -318,13 +318,19 @@ fn diagnostics_inspector_tracks_the_logical_breakpoint_and_keeps_the_page() {
         click(&mut rt, "diagnostics:Network");
 
         let mut closed = Vec::new();
-        for &(width, height, _) in cases {
+        for &(width, height, docked) in cases {
             rt.set_viewport((width, height), 1.);
             settle(&mut rt);
-            closed.push((
-                rect(&rt, "diagnostics-page"),
-                rect(&rt, "diagnostics-summary"),
-            ));
+            let page = rect(&rt, "diagnostics-page");
+            closed.push((page, rect(&rt, "diagnostics-summary")));
+
+            assert_toggle_label(&rt, "Show Inspector");
+            click(&mut rt, "diagnostics-toggle");
+            assert!(has(&rt, "diagnostics-inspector"));
+            assert_eq!(rect(&rt, "diagnostics-page")[2] < page[2], docked);
+            assert_toggle_label(&rt, "Hide Inspector");
+            click(&mut rt, "diagnostics-toggle");
+            assert!(!has(&rt, "diagnostics-inspector"));
         }
         click(&mut rt, "diagnostics-toggle");
         for (&(width, height, docked), (before, summary)) in cases.iter().zip(closed) {
@@ -342,7 +348,17 @@ fn diagnostics_inspector_tracks_the_logical_breakpoint_and_keeps_the_page() {
                 assert!((page[0] + page[2] - inspector[0]).abs() < 0.1);
             } else {
                 assert_eq!(page, before);
-                assert_eq!(rect(&rt, "diagnostics-summary"), summary);
+                let exposed_summary = rect(&rt, "diagnostics-summary");
+                assert_eq!(
+                    exposed_summary[..2],
+                    summary[..2],
+                    "overlay keeps the summary origin"
+                );
+                assert!(
+                    exposed_summary[2] > 0.
+                        && exposed_summary[0] + exposed_summary[2] <= inspector[0],
+                    "the summary fits before the inspector"
+                );
                 assert!(
                     inspector[0] > page[0],
                     "inspector covers only the trailing page"
@@ -426,13 +442,14 @@ fn diagnostics_dismissals_keep_dialog_keys_and_writes_local() {
 #[test]
 fn diagnostics_dismissal_follows_a_server_focus_change_or_pane_removal() {
     for removed in [false, true] {
-        let (mut ws, _host) = tabbed_workspace("split");
+        let (mut ws, host) = tabbed_workspace("split");
         let (tx, terminal) = flume::unbounded();
         let _origin = framed_terminal(&mut ws, "block:b", &tx, b"origin");
         let _selected = framed_terminal(&mut ws, "block:c", &tx, b"selected");
         let mut rt = runtime(ws);
         settle(&mut rt);
         assert_eq!(rt.state.focused_block().as_deref(), Some("block:b"));
+        host.drain().for_each(drop);
         terminal.drain().for_each(drop);
 
         comma(&mut rt, true);
@@ -453,6 +470,7 @@ fn diagnostics_dismissal_follows_a_server_focus_change_or_pane_removal() {
         assert_eq!(has(&rt, "pane:block:b"), !removed);
         tap(&mut rt, Code::Escape, Key::Escape);
         settle(&mut rt);
+        assert!(host.is_empty(), "Diagnostics sent a host command");
         assert!(terminal.is_empty(), "the dialog's keys stay local");
         assert_terminal_input(&mut rt, &terminal, "block:c");
     }
