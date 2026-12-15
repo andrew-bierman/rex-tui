@@ -146,7 +146,7 @@ impl Intent {
             Intent::InsertPath(_)
                 | Intent::Switcher
                 | Intent::ClientAction(
-                    "client.settings" | "session.switch" | super::activity_list::ACTION | super::about::ABOUT | super::recorder::EDIT,
+                    "client.settings" | super::diagnostics::ACTION | "session.switch" | super::activity_list::ACTION | super::about::ABOUT | super::recorder::EDIT,
                     _
                 )
                 | Intent::Shortcuts(super::recorder::Menu::ResetAll)
@@ -422,6 +422,7 @@ pub enum PanelKind {
     Window,
     Form(Form),
     Settings,
+    Diagnostics(super::diagnostics::Dialog),
     /// The terminal themes, filtered by the search field.
     Themes(ThemeSlot),
     ThemeLibrary(ThemeSlot),

@@ -19,6 +19,7 @@ enum Handler {
     Compatibility,
     Palette,
     Settings,
+    Diagnostics,
     Shortcuts,
     Sidebar,
     FullScreen,
@@ -108,6 +109,7 @@ macro_rules! specs {
 specs! {
     "client.palette.toggle" => Palette,
     "client.settings" => Settings,
+    super::diagnostics::ACTION => Diagnostics,
     super::recorder::EDIT => Shortcuts,
     "client.sidebar.toggle" => Sidebar,
     FULL_SCREEN => FullScreen,
@@ -277,8 +279,8 @@ impl Spec {
             Download => Remote::Never(
                 "Only the person at this computer can choose a file to download; nothing a host sends can start one.",
             ),
-            Palette | Settings | Search | SwitchSession | Activity | PairDevice | StopServer
-            | PaneActions | Shortcuts => {
+            Palette | Settings | Diagnostics | Search | SwitchSession | Activity | PairDevice
+            | StopServer | PaneActions | Shortcuts => {
                 Remote::Never("Only the person at this computer can open dialogs and popups.")
             }
             ZoomIn | ZoomOut | ZoomReset => Remote::Never(
@@ -342,6 +344,7 @@ impl Spec {
                 | Handler::Welcome
                 | Handler::InsertPath
                 | Handler::GoToDirectory
+                | Handler::Diagnostics
                 | Handler::PairDevice
                 | Handler::StopServer
         )
@@ -391,6 +394,7 @@ impl Spec {
             Handler::Compatibility => super::compatibility::title(self.name),
             Handler::Palette => "Commands",
             Handler::Settings => "Settings",
+            Handler::Diagnostics => "Diagnostics",
             Handler::Shortcuts => "Change shortcuts",
             Handler::Sidebar => "Toggle sidebar",
             Handler::FullScreen => "Toggle full screen",
@@ -471,6 +475,7 @@ impl Spec {
             Handler::Compatibility => super::compatibility::category(self.name),
             Handler::Palette
             | Handler::Settings
+            | Handler::Diagnostics
             | Handler::PairDevice
             | Handler::StopServer
             | Handler::Sidebar
@@ -664,6 +669,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::Compatibility => super::compatibility::run(s, name, args, tx),
         Handler::Palette => s.picker(false),
         Handler::Settings => s.perform(Intent::Settings, tx),
+        Handler::Diagnostics => super::diagnostics::open(s),
         Handler::Shortcuts => s.open_shortcuts(tx),
         Handler::Sidebar => s.perform(Intent::Sidebar, tx),
         Handler::PaneHeaders => s.toggle_pane_headers(),

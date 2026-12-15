@@ -282,6 +282,7 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
             description,
             panel.layer.as_ref().and(panel.error.as_deref()),
         ),
+        PanelKind::Diagnostics(d) => return Some(super::diagnostics::dialog(s, d, viewport)),
         PanelKind::Settings => return Some(super::settings_view::settings(s, viewport)),
         PanelKind::RemoveHost(host) => {
             let label = &s.settings.hosts[*host].label;

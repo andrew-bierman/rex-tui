@@ -114,6 +114,7 @@ const IDS: &[&str] = &[
     "view.font.reset",
     "app.shortcuts",
     "app.settings",
+    "app.diagnostics",
     "app.downloads",
     "app.check_updates",
     "app.welcome",
@@ -451,6 +452,7 @@ fn hints_are_the_effective_bindings() {
         ("view.zoom.out", "Ctrl -"),
         ("view.zoom.reset", "Ctrl 0"),
         ("app.settings", "Ctrl ,"),
+        ("app.diagnostics", "Ctrl Shift ,"),
         ("history.back", "Mouse Back"),
         // Unbound by default.
         ("session.next", ""),

@@ -409,6 +409,7 @@ pub fn defaults_on(command: bool) -> KeymapDefault {
         ("mod+k", None, "session.switch"),
         ("mod+shift+p", None, "client.palette.toggle"),
         ("mod+,", None, "client.settings"),
+        ("mod+shift+,", None, "app.diagnostics"),
         ("mod+shift+b", None, "client.sidebar.toggle"),
         ("mod+alt+shift+t", None, "client.toolbar.toggle"),
         ("mod+shift+n", None, "session.new"),
@@ -891,7 +892,7 @@ mod tests {
         let layer = defaults();
         assert_eq!(layer.name, "linux");
         assert!(layer.removals.is_empty());
-        assert_eq!(layer.bindings.len(), 38);
+        assert_eq!(layer.bindings.len(), 39);
         // The terminal font size actions have no default: Ctrl Alt + / - / 0 belong to the
         // program in the terminal until the user binds them.
         assert!(
@@ -908,6 +909,7 @@ mod tests {
             ("ctrl+tab", "client.tab.next_global"),
             ("ctrl+shift+tab", "client.tab.previous_global"),
             ("ctrl+shift+f", "client.search"),
+            ("ctrl+shift+,", "app.diagnostics"),
             ("ctrl+shift+up", "client.prompt.previous"),
             ("ctrl+shift+down", "client.prompt.next"),
             ("ctrl++", "client.zoom.in"),
@@ -986,6 +988,7 @@ mod tests {
             ("cmd+v", "pane.paste"),
             ("cmd+f", "client.search"),
             ("cmd+,", "client.settings"),
+            ("cmd+shift+,", "app.diagnostics"),
             ("shift+cmd+p", "client.palette.toggle"),
             ("shift+cmd+]", "client.tab.next"),
             ("shift+cmd+[", "client.tab.previous"),

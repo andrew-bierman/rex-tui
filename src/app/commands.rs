@@ -1026,6 +1026,13 @@ impl Workspace {
             .keywords("keys keyboard bindings keymap rebind record"),
             Command::action("app.settings", G, "Settings…", "client.settings")
                 .keywords("preferences options"),
+            Command::action(
+                super::diagnostics::ACTION,
+                G,
+                "Diagnostics…",
+                super::diagnostics::ACTION,
+            )
+            .keywords("inspector"),
             Command::new("app.downloads", G, "Downloads", Intent::Downloads)
                 .keywords("files transfers progress saved"),
             Command::new(

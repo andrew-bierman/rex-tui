@@ -8,6 +8,7 @@ mod bindings;
 mod commands;
 mod compatibility;
 mod developer;
+mod diagnostics;
 mod dialogs;
 mod directory;
 mod discover;
