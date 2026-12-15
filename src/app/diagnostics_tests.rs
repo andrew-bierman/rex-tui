@@ -317,6 +317,96 @@ fn diagnostics_inspector_uses_the_rendered_width_and_preserves_focus() {
 }
 
 #[test]
+fn diagnostics_held_navigation_does_not_run_a_workspace_binding_after_dismissal() {
+    let (mut ws, host) = tabbed_workspace("split");
+    let (sender, terminal) = flume::unbounded();
+    framed_terminal(&mut ws, "block:b", &sender, b"terminal");
+    ws.local_keymap = actions::resolve(&Overrides::parse(
+        &json!([{"keys": "down", "action": "client.settings"}]),
+    ));
+    let mut rt = runtime(ws);
+    comma(&mut rt, false, true);
+    settle(&mut rt);
+    host.drain();
+    terminal.drain();
+
+    let down = KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    };
+    physical(&mut rt, Code::ArrowDown, down.clone(), None, (true, false));
+    assert_section(&rt, "Rex API");
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.panel.is_none());
+    for edge in [(true, true), (false, false)] {
+        physical(&mut rt, Code::ArrowDown, down.clone(), None, edge);
+        assert!(rt.state.panel.is_none());
+        assert!(terminal.is_empty());
+        assert!(host.is_empty());
+    }
+
+    physical(&mut rt, Code::ArrowDown, down, None, (true, false));
+    assert!(matches!(
+        rt.state.panel.as_ref().unwrap().kind,
+        PanelKind::Settings
+    ));
+    assert!(terminal.is_empty());
+}
+
+#[test]
+fn diagnostics_releases_reach_the_pane_that_received_the_press() {
+    let (mut ws, host) = tabbed_workspace("split");
+    let (sender, terminal) = flume::unbounded();
+    for block in ["block:b", "block:c"] {
+        framed_terminal(&mut ws, block, &sender, block.as_bytes());
+    }
+    let mut rt = runtime(ws);
+    settle(&mut rt);
+    host.drain();
+    terminal.drain();
+    let letter = |letter: char| KeyEvent {
+        key: Key::Text(letter.to_string()),
+        mods: Mods::default(),
+    };
+    let expect_key = |key_name: &str, edge: &str| {
+        let message = terminal.try_recv().expect("terminal key");
+        assert!(matches!(
+            message,
+            HostCommand::Terminal { block, command: Command::Key(key), .. }
+            if block == "block:b" && key["key"] == key_name && key["action"] == edge
+        ));
+        assert!(terminal.is_empty());
+    };
+    for (code, glyph, name) in [(Code::KeyX, 'x', "key_x"), (Code::KeyQ, 'q', "key_q")] {
+        physical(&mut rt, code, letter(glyph), Some(glyph), (true, false));
+        expect_key(name, "press");
+    }
+    comma(&mut rt, false, true);
+    assert_section(&rt, "Rex Server");
+    physical(&mut rt, Code::KeyX, letter('x'), Some('x'), (false, false));
+    expect_key("key_x", "release");
+    physical(&mut rt, Code::KeyZ, letter('z'), Some('z'), (true, false));
+    assert!(terminal.is_empty());
+
+    press(&mut rt, Key::Escape);
+    rt.update(|ws, _| {
+        ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+            Some("block:c".into());
+    });
+    rt.frame(0.);
+    assert_eq!(rt.state.focused_block().as_deref(), Some("block:c"));
+    for code in [Code::KeyQ, Code::KeyZ] {
+        let glyph = if code == Code::KeyQ { 'q' } else { 'z' };
+        physical(&mut rt, code, letter(glyph), Some(glyph), (true, true));
+    }
+    physical(&mut rt, Code::KeyZ, letter('z'), Some('z'), (false, false));
+    assert!(terminal.is_empty());
+    physical(&mut rt, Code::KeyQ, letter('q'), Some('q'), (false, false));
+    expect_key("key_q", "release");
+    assert!(host.is_empty());
+}
+
+#[test]
 fn diagnostics_dismissal_keeps_modal_keys_local_and_uses_the_current_pane() {
     for (shortcut, inspector) in [(true, true), (true, false), (false, true), (false, false)] {
         for (replacement, expected) in [
@@ -339,34 +429,6 @@ fn diagnostics_dismissal_keeps_modal_keys_local_and_uses_the_current_pane() {
                 key: Key::Text("x".into()),
                 mods: Mods::default(),
             };
-            let previous_hold = KeyEvent {
-                key: Key::Text("q".into()),
-                mods: Mods::default(),
-            };
-            physical(
-                &mut rt,
-                Code::KeyX,
-                letter.clone(),
-                Some('x'),
-                (true, false),
-            );
-            if replacement == "replacement pane" {
-                physical(
-                    &mut rt,
-                    Code::KeyQ,
-                    previous_hold.clone(),
-                    Some('q'),
-                    (true, false),
-                );
-            }
-            assert_eq!(
-                terminal.drain().count(),
-                if replacement == "replacement pane" {
-                    2
-                } else {
-                    1
-                }
-            );
             if shortcut {
                 comma(&mut rt, false, true);
             } else {
@@ -379,15 +441,13 @@ fn diagnostics_dismissal_keeps_modal_keys_local_and_uses_the_current_pane() {
                 click(&mut rt, "diagnostics-toggle");
             }
             assert_eq!(has(&rt, "diagnostics-inspector"), inspector);
-            for pressed in [false, true] {
-                physical(
-                    &mut rt,
-                    Code::KeyX,
-                    letter.clone(),
-                    Some('x'),
-                    (pressed, false),
-                );
-            }
+            physical(
+                &mut rt,
+                Code::KeyX,
+                letter.clone(),
+                Some('x'),
+                (true, false),
+            );
 
             rt.update(|ws, _| {
                 let model = &mut ws.hosts[0].model;
@@ -426,9 +486,6 @@ fn diagnostics_dismissal_keeps_modal_keys_local_and_uses_the_current_pane() {
             }
             for state in [(true, true), (false, false)] {
                 physical(&mut rt, Code::KeyX, letter.clone(), Some('x'), state);
-                if replacement == "replacement pane" {
-                    physical(&mut rt, Code::KeyQ, previous_hold.clone(), Some('q'), state);
-                }
             }
             assert!(
                 rt.state.panel.is_none(),

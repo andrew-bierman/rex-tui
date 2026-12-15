@@ -252,6 +252,7 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
         col()
             .size(width, height)
             .clip_rounded(16.)
+            .on_key(super::input::diagnostics_key)
             .on_key_up(super::input::on_key_up)
             .child(header)
             .child(body),
