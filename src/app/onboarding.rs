@@ -133,7 +133,9 @@ fn appearance(s: &Workspace) -> El {
                         } else {
                             TerminalThemeChoice::FollowChrome
                         };
-                        if let Err(error) = s.apply_theme(choice) {
+                        if let Err(error) =
+                            s.apply_theme_slot(super::workspace::ThemeSlot::Default, Some(choice))
+                        {
                             s.notify(error.to_string());
                         }
                     },
