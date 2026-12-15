@@ -232,9 +232,15 @@ fn welcome_reopen_is_local_and_isolates_the_active_workspace() {
         click(&mut rt, button);
         assert_eq!(rt.state.welcome, Some(page));
     }
+    assert!(host_outbox.is_empty(), "no host requests under the guide");
+    assert!(
+        pty_outbox.is_empty(),
+        "no keyboard, mouse or IME terminal input under the guide"
+    );
     press(&mut rt, Key::Escape);
 
     assert!(rt.state.welcome.is_none());
+    assert!(rt.state.window_focused);
     assert_eq!(rt.state.hosts.len(), 1);
     assert_eq!(rt.state.hosts[0].id, host);
     assert_eq!(rt.state.model().selected.as_deref(), Some("s"));
@@ -244,24 +250,17 @@ fn welcome_reopen_is_local_and_isolates_the_active_workspace() {
     );
     assert_eq!(rt.state.focused_block().as_deref(), Some("block:b"));
     assert!(Settings::load(&rt.state.settings_path).unwrap().onboarded);
-    assert!(
-        host_outbox.is_empty(),
-        "no attach, session or split requests"
-    );
-    assert!(
-        pty_outbox.is_empty(),
-        "no keyboard, mouse or IME terminal input"
-    );
-
-    for focused in [false, true] {
-        rt.window_focus(focused);
-        rt.frame(1. / 60.);
-    }
     assert!(matches!(
-        host_outbox.try_recv().unwrap(),
-        HostCommand::Claim { session, blocks } if session == "s" && blocks == ["block:b", "block:c"]
+        host_outbox.try_recv(),
+        Ok(HostCommand::Claim { session, blocks }) if session == "s" && blocks == ["block:b", "block:c"]
     ));
+    assert!(pty_outbox.is_empty(), "Escape stays in the guide");
+    for (pressed, action) in [(true, "press"), (false, "release")] {
+        native_key(&mut rt, Code::KeyA, Key::Text("a".into()), pressed, false);
+        assert_pty_key(&pty_outbox, action);
+    }
     assert!(host_outbox.is_empty());
+    assert!(pty_outbox.is_empty());
 }
 
 #[test]
@@ -269,6 +268,11 @@ fn welcome_retires_workspace_holds_and_keeps_guide_holds_local() {
     let (mut ws, host_outbox) = tabbed_workspace("split");
     let (terminal, pty_outbox) = flume::unbounded();
     live_terminal(&mut ws, "block:b", &terminal);
+    ws.claim_visible();
+    assert!(matches!(
+        host_outbox.try_recv(),
+        Ok(HostCommand::Claim { session, blocks }) if session == "s" && blocks == ["block:b", "block:c"]
+    ));
     let mut rt = welcome_runtime(ws);
     let a = || Key::Text("a".into());
     native_key(&mut rt, Code::KeyA, a(), true, false);

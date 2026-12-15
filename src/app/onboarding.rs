@@ -78,7 +78,11 @@ fn dismiss(s: &mut Workspace, tx: &mut Tx) {
         s.settings.onboarded = true;
         s.save();
     }
-    s.start_hosts();
+    if s.hosts_started() {
+        s.claim_visible();
+    } else {
+        s.start_hosts();
+    }
 }
 
 fn advance(s: &mut Workspace, tx: &mut Tx) {
