@@ -180,10 +180,12 @@ def exercise(launcher, root, env, linux_package):
         os.write(master, b"/")
         wait_for(lambda: b"Search:" in output, "open command search")
         command("create session")
-        # macOS login Bash replaces the inherited PS1 with its user prompt.
-        login_prompt = (pwd.getpwuid(os.getuid()).pw_name + "$").encode()
+        # Login Bash may replace PS1 on macOS and Ubuntu runners.
+        user = pwd.getpwuid(os.getuid()).pw_name
+        host = os.uname().nodename.split(".", 1)[0]
+        prompts = (b"rex-paste-private>", f"{user}$".encode(), f"{user}@{host}:~$".encode())
         wait_for(
-            lambda: b"rex-paste-private>" in output or login_prompt in output
+            lambda: any(prompt in output for prompt in prompts)
             or b"Waiting for terminal" in output,
             "open session",
         )
