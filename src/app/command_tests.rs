@@ -1024,3 +1024,157 @@ fn welcome_reopens_locally_from_commands() {
     assert!(rt.state.welcome.is_none());
     assert!(creates(&first).is_empty() && creates(&second).is_empty());
 }
+
+#[test]
+fn welcome_keeps_held_keys_local_through_dismissal_from_commands() {
+    use crate::app::onboarding::Page;
+    use rex_rune::connection::Command;
+    use rexrs::api::client::{KeyAction, KeyCode};
+    use rune::{PhysicalInput, PhysicalKeyCode as Code};
+
+    for (code, key) in [
+        (Code::Escape, Key::Escape),
+        (Code::Enter, Key::Enter),
+        (Code::ArrowRight, Key::Right),
+    ] {
+        let (mut ws, first, second) = fixture();
+        let (sender, terminal) = flume::unbounded();
+        pane_verb_tests::framed_terminal(&mut ws, "block:b", &sender, b"left");
+        pane_verb_tests::framed_terminal(&mut ws, "block:c", &sender, b"right");
+        let mut rt = runtime_at(ws, (640., 480.));
+        rt.on_key = Some(crate::app::on_key);
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        drop(first.drain());
+        drop(second.drain());
+        drop(terminal.drain());
+
+        let state = |s: &Workspace| {
+            (
+                s.active,
+                s.model().selected.clone(),
+                s.active_tab_place(),
+                s.focused_block(),
+                serde_json::to_value(&s.model().views).unwrap(),
+            )
+        };
+        let before = state(&rt.state);
+        rt.update(|s, tx| {
+            s.picker(false);
+            let row = command(s, "app.welcome");
+            assert!(row.entry.enabled);
+            s.perform(row.entry.action, tx);
+        });
+        rt.frame(0.);
+        assert_eq!(rt.state.welcome, Some(Page::Welcome));
+
+        let send = |rt: &mut Runtime<Workspace>, code, key, pressed, repeat| {
+            let mods = Mods::default();
+            rt.physical_key_input(
+                PhysicalInput::Key {
+                    key: code,
+                    mods,
+                    pressed,
+                    repeat,
+                },
+                KeyEvent { key, mods },
+                None,
+            );
+            rt.frame(0.);
+        };
+        if key != Key::Escape {
+            for page in [
+                Page::Appearance,
+                Page::Integrations,
+                Page::Migration(None),
+                Page::Finish,
+            ] {
+                send(&mut rt, Code::ArrowRight, Key::Right, true, false);
+                assert_eq!(rt.state.welcome, Some(page));
+                for _ in 0..3 {
+                    send(&mut rt, Code::ArrowRight, Key::Right, true, true);
+                }
+                assert_eq!(rt.state.welcome, Some(page), "a hold advances only once");
+                send(&mut rt, Code::ArrowRight, Key::Right, false, false);
+            }
+        }
+        assert!(focused(&rt).is_none());
+        send(&mut rt, code, key.clone(), true, false);
+        assert!(rt.state.welcome.is_none());
+        assert!(focused(&rt).is_none());
+        send(&mut rt, code, key.clone(), true, true);
+        send(&mut rt, code, key, false, false);
+        assert!(rt.state.welcome_keys.is_empty());
+        assert_eq!(state(&rt.state), before);
+        assert!(first.is_empty() && second.is_empty());
+        assert!(terminal.is_empty(), "the tour sent terminal traffic");
+
+        for (pressed, repeat, expected) in [
+            (true, false, KeyAction::Press),
+            (true, true, KeyAction::Repeat),
+            (false, false, KeyAction::Release),
+        ] {
+            send(&mut rt, Code::KeyX, Key::Text("x".into()), pressed, repeat);
+            match terminal.try_recv().unwrap() {
+                HostCommand::Terminal {
+                    block,
+                    command: Command::Key(input),
+                    ..
+                } => {
+                    assert_eq!(block, "block:b");
+                    assert_eq!(input["key"], json!(KeyCode::KeyX));
+                    assert_eq!(input["action"], json!(expected));
+                }
+                _ => panic!("expected fresh input on the focused terminal"),
+            }
+        }
+        assert!(terminal.is_empty());
+    }
+}
+
+#[test]
+fn welcome_finish_shows_effective_shortcuts_for_the_named_actions() {
+    use crate::app::onboarding::Page;
+    let mut ws = workspace();
+    let right = json!({"direction": "right"});
+    let down = json!({"direction": "down"});
+    let right_key = ws
+        .effective_bindings()
+        .iter()
+        .find(|entry| {
+            entry.binding.action == "pane.split" && entry.binding.args.as_ref() == Some(&right)
+        })
+        .unwrap()
+        .binding
+        .keys[0]
+        .clone();
+    overrides(
+        &mut ws,
+        json!([
+            {"keys": right_key, "action": null},
+            {"keys": "f8", "action": "client.palette.toggle"}
+        ]),
+    );
+    assert!(!ws.shortcut_chords("pane.split", &down).is_empty());
+    assert!(ws.shortcut_chords("pane.split", &right).is_empty());
+    let commands = ws.shortcut_chords("client.palette.toggle", &Value::Null);
+    assert_eq!(commands, [vec!["F8"]]);
+    let sessions = ws.shortcut_chords("session.switch", &Value::Null);
+    assert!(!sessions.is_empty());
+
+    ws.welcome = Some(Page::Finish);
+    let rt = runtime_at(ws, (640., 480.));
+    let rendered = element_text(&rt, "welcome");
+    for (label, expected) in [
+        (
+            "Commands",
+            commands.into_iter().flatten().collect::<Vec<_>>(),
+        ),
+        ("Switch sessions", sessions.into_iter().flatten().collect()),
+        ("Split right", vec!["Unbound".to_owned()]),
+    ] {
+        let start = rendered.iter().position(|line| line == label).unwrap() + 1;
+        assert_eq!(&rendered[start..start + expected.len()], &expected);
+    }
+}

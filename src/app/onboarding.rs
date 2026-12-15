@@ -1,12 +1,14 @@
 //! The first window has no hosts yet. Reopening the tour uses the same local controls.
 use super::{
+    bindings::Identity,
+    input::key_identity,
     integrations::{AGENTS, AgentStatus, Installed},
     keycaps,
     notify::{Command, Service},
     platform::keys,
     theme::*,
     themes_view::swatch,
-    widgets::{Pill, app_logo, glyph, pill},
+    widgets::{self, Pill, app_logo, glyph},
     workspace::{ThemeSlot, Workspace},
 };
 use rex_rune::{
@@ -62,6 +64,10 @@ fn previous(s: &mut Workspace, tx: &mut Tx) {
 }
 
 pub fn key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.key_repeat() {
+        return true;
+    }
+    s.welcome_keys.insert(key_identity(event, tx));
     match event.key {
         Key::Escape => dismiss(s, tx),
         Key::Left => previous(s, tx),
@@ -72,6 +78,22 @@ pub fn key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
         _ => {}
     }
     true
+}
+
+fn pill(
+    key: &str,
+    label: &str,
+    kind: Pill,
+    height: f32,
+    press: impl Fn(&mut Workspace, &mut Tx) + 'static,
+) -> El {
+    widgets::pill(key, label, kind, height, move |s, tx| {
+        // A focused button handles Return before the tour's key handler.
+        if let Some(code) = tx.physical_key() {
+            s.welcome_keys.insert(Identity::Physical(code));
+        }
+        press(s, tx);
+    })
 }
 
 fn note(label: impl Into<String>) -> El {
@@ -116,7 +138,7 @@ fn theme_card(s: &Workspace, theme: &ThemeInfo) -> El {
     if selected {
         card = card.fill(fill).child(
             el().key("welcome-theme-selected")
-                .pin(None, Some(8.), Some(8.), None)
+                .pin(None, Some(32.), Some(8.), None)
                 .size(18., 18.)
                 .center()
                 .radius(9.)
@@ -131,6 +153,7 @@ fn theme_card(s: &Workspace, theme: &ThemeInfo) -> El {
                 return false;
             }
             if !tx.key_repeat() {
+                s.welcome_keys.insert(key_identity(ev, tx));
                 select(s, tx);
             }
             true
@@ -308,7 +331,7 @@ fn shortcuts(s: &Workspace) -> El {
         ("Commands", "client.palette.toggle", serde_json::Value::Null),
         ("Switch sessions", "session.switch", serde_json::Value::Null),
         (
-            "Split pane",
+            "Split right",
             "pane.split",
             serde_json::json!({"direction":"right"}),
         ),
@@ -362,6 +385,7 @@ pub fn view(s: &Workspace, page: Page) -> El {
     ));
     col()
         .key("welcome")
+        .on_key(key)
         .role("dialog")
         .label(title)
         .w_full()

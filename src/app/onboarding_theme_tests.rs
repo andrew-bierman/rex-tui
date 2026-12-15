@@ -81,11 +81,14 @@ fn welcome_theme_cards_preview_without_a_host_and_save_explicit_choices() {
     assert_selected(&rt, Some(server));
 
     let server_path = swatch(&rt, server).path;
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|e| { e.path.starts_with(&server_path) && e.text.as_deref() == Some("Sample") })
-    );
+    let sample = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.path.starts_with(&server_path) && e.text.as_deref() == Some("Sample"))
+        .expect("the Follow server swatch labels its sample");
+    let [sx, sy, sw, sh] = sample.rect;
+    let [x, y, w, h] = element(&rt, "welcome-theme-selected").rect;
+    assert!(x + w <= sx || sx + sw <= x || y + h <= sy || sy + sh <= y);
     let backgrounds = [latte, mocha].map(|key| swatch(&rt, key).fill);
     assert_eq!(backgrounds, [rgb(0xeff1f5), rgb(0x1e1e2e)]);
     let chrome_before = swatch(&rt, chrome).fill;

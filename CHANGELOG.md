@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Welcome to Rex** guides new users through appearance, integrations, migration and shortcuts before connecting. Reopen it from Commands. Existing settings skip the tour.
+- **Welcome to Rex** guides new users through appearance, integrations, migration and shortcuts before connecting. Preview terminal palettes while choosing an appearance. Reopen it from Commands. Existing settings skip the tour.
 
 - **Developer settings in Rex Rune (M5.1).** Inspect the local Rex CLI path, version, API revision, commit and SHA-256, and copy individual values or the active host’s local socket. Developer Mode adds the executable size. Under Executable → Change, choose a trusted absolute path for Developer and Integrations or leave it blank to search PATH, the user bin directory and bundled helpers. The version check disables autostart.
 

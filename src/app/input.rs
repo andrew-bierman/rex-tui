@@ -368,31 +368,27 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
             }
         });
         s.last_keypress = Some(std::time::Instant::now());
-        s.forwarded.insert(
-            Input {
-                event: ev,
-                code,
-                base,
-                repeat: false,
-            }
-            .identity(),
-        );
+        s.forwarded.insert(key_identity(ev, tx));
     }
     true
+}
+
+pub(super) fn key_identity(ev: &KeyEvent, tx: &Tx) -> super::bindings::Identity {
+    Input {
+        event: ev,
+        code: tx.physical_key(),
+        base: tx.key_base(),
+        repeat: tx.key_repeat(),
+    }
+    .identity()
 }
 
 /// A release reaches the PTY only when its press did: keys a shortcut, popup or field took
 /// keep their releases local, even when the popup closed in between.
 pub fn on_key_up(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let identity = key_identity(ev, tx);
     let code = tx.physical_key();
     let base = tx.key_base();
-    let identity = Input {
-        event: ev,
-        code,
-        base,
-        repeat: false,
-    }
-    .identity();
     let consumed = s.bindings.consumed.remove(&identity).is_some();
     if !s.forwarded.remove(&identity) {
         return consumed || s.panel.is_none();

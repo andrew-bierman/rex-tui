@@ -85,6 +85,8 @@ pub struct Workspace {
     pub active: usize,
     pub terminals: HashMap<(HostId, String), Term>,
     pub welcome: Option<super::onboarding::Page>,
+    /// Keys pressed in Welcome stay local until released, even after the tour closes.
+    pub(super) welcome_keys: HashSet<super::bindings::Identity>,
     pub panel: Option<Panel>,
     pub notices: Vec<Notice>,
     next_notice: u64,
@@ -311,6 +313,7 @@ impl Workspace {
             images: None,
             options,
             welcome: (!settings.onboarded).then_some(super::onboarding::Page::Welcome),
+            welcome_keys: HashSet::new(),
             settings,
             settings_path: path,
             #[cfg(test)]

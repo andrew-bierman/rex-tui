@@ -5889,41 +5889,135 @@ fn the_switcher_names_its_highlighted_row_to_assistive_technology() {
 }
 
 #[test]
-fn welcome_precedes_host_start_and_skip_persists() {
-    use super::onboarding::Page;
-    let owner = workspace();
-    assert!(!Settings::load(&owner.settings_path).unwrap().onboarded);
-    std::fs::write(&owner.settings_path, b"").unwrap();
-    let fresh = relaunch(&owner);
-    assert!(!fresh.hosts_started());
-    let mut rt = runtime_at(fresh, (640., 480.));
-    rt.on_key = Some(super::on_key);
-    assert!(has(&rt, "welcome-next"));
-    press(&mut rt, Key::Enter);
-    assert_eq!(rt.state.welcome, Some(Page::Appearance));
-    click(&mut rt, "welcome-tabs");
-    assert!(!Settings::load(&owner.settings_path).unwrap().onboarded);
-    click(&mut rt, "welcome-back");
-    assert_eq!(rt.state.welcome, Some(Page::Welcome));
-    for _ in 0..4 {
-        click(&mut rt, "welcome-next");
-        assert!(rt.state.hosts.is_empty());
+fn welcome_starts_only_for_new_and_explicitly_unfinished_configurations() {
+    for (config, starts, scale) in [
+        (None, true, 1.),
+        (Some(""), true, 1.),
+        (Some(r#"{"ui_scale":1.1}"#), false, 1.1),
+        (Some(r#"{"ui_scale":1.1,"onboarded":true}"#), false, 1.1),
+        (Some(r#"{"ui_scale":1.1,"onboarded":false}"#), true, 1.1),
+    ] {
+        let owner = workspace();
+        if let Some(config) = config {
+            std::fs::write(&owner.settings_path, config).unwrap();
+        }
+        let launched = relaunch(&owner);
+        assert_eq!(launched.welcome.is_some(), starts, "{config:?}");
+        assert_eq!(launched.hosts_started(), !starts);
+        assert_eq!(launched.settings.ui_scale, scale);
     }
-    assert_eq!(rt.state.welcome, Some(Page::Finish));
-    press(&mut rt, Key::Escape);
-    assert!(rt.state.welcome.is_none());
-    assert!(rt.state.hosts_started());
-    assert!(Settings::load(&owner.settings_path).unwrap().onboarded);
-    assert!(relaunch(&owner).welcome.is_none());
 }
 
 #[test]
-fn welcome_preserves_legacy_preferences() {
+fn welcome_dismissal_persists_for_finish_skip_and_escape() {
+    use super::onboarding::Page;
+    let click_when_settled = |rt: &mut Runtime<Workspace>, key| {
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        click(rt, key);
+    };
+    for dismissal in ["Finish", "Skip", "Escape"] {
+        let owner = workspace();
+        std::fs::write(
+            &owner.settings_path,
+            br#"{"ui_scale":1.1,"onboarded":false}"#,
+        )
+        .unwrap();
+        let mut rt = runtime_at(relaunch(&owner), (640., 480.));
+        rt.on_key = Some(super::on_key);
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.welcome, Some(Page::Appearance));
+        click_when_settled(&mut rt, "welcome-back");
+        assert_eq!(rt.state.welcome, Some(Page::Welcome));
+        for page in [
+            Page::Appearance,
+            Page::Integrations,
+            Page::Migration(None),
+            Page::Finish,
+        ] {
+            if dismissal != "Finish" && page == Page::Finish {
+                break;
+            }
+            click_when_settled(&mut rt, "welcome-next");
+            assert_eq!(rt.state.welcome, Some(page));
+            assert!(!rt.state.hosts_started());
+            assert!(!Settings::load(&owner.settings_path).unwrap().onboarded);
+        }
+        match dismissal {
+            "Finish" => click_when_settled(&mut rt, "welcome-next"),
+            "Skip" => click_when_settled(&mut rt, "welcome-skip"),
+            _ => press(&mut rt, Key::Escape),
+        }
+        assert!(rt.state.welcome.is_none(), "{dismissal}");
+        assert!(rt.state.hosts_started());
+        let again = relaunch(&owner);
+        assert!(again.welcome.is_none());
+        assert!(again.settings.onboarded);
+        assert_eq!(again.settings.ui_scale, 1.1);
+    }
+}
+
+#[test]
+fn welcome_reports_integration_results_and_copies_the_prompt_when_unavailable() {
+    use super::{integrations::AgentStatus, notify::Service, onboarding::Page};
     let owner = workspace();
-    std::fs::write(&owner.settings_path, br#"{"ui_scale":1.1}"#).unwrap();
-    let saved = Settings::load(&owner.settings_path).unwrap();
-    assert!(saved.onboarded);
-    assert_eq!(saved.ui_scale, 1.1);
+    let mut rt = runtime_at(relaunch(&owner), (640., 480.));
+    rt.on_key = Some(super::on_key);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Right);
+    assert_eq!(rt.state.welcome, Some(Page::Integrations));
+    assert_eq!(rt.state.integrations.status, AgentStatus::Checking);
+    assert!(element_text(&rt, "welcome").contains(&"Rex Agent Skill · Checking…".to_owned()));
+
+    rt.update(|s, _| {
+        s.apply_agent_status(Ok(SKILL_STATUS.to_owned()));
+        s.notification_health.service = Service::Available;
+    });
+    rt.frame(0.);
+    let AgentStatus::Ready(harnesses) = &rt.state.integrations.status else {
+        panic!("the fixture should produce ready integration results");
+    };
+    let installed = harnesses
+        .iter()
+        .filter(|h| h.installed() == super::integrations::Installed::Yes)
+        .count();
+    assert!(element_text(&rt, "welcome").contains(&format!(
+        "Rex Agent Skill · Installed for {installed} of {} agents",
+        harnesses.len()
+    )));
+    assert!(element_text(&rt, "welcome").contains(&"Notification service · Available".to_owned()));
+
+    rt.update(|s, _| {
+        s.apply_agent_status(Err("fixture command unavailable".into()));
+        s.notification_health.service = Service::Unavailable("fixture service unavailable".into());
+    });
+    rt.frame(0.);
+    let lines = element_text(&rt, "welcome");
+    assert!(lines.contains(&"Rex Agent Skill · Unavailable".to_owned()));
+    assert!(lines.contains(&"Notification service · Unavailable".to_owned()));
+    press(&mut rt, Key::Right);
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+    press(&mut rt, Key::Left);
+    assert_eq!(rt.state.welcome, Some(Page::Integrations));
+    click(&mut rt, "welcome-next");
+    click(&mut rt, "welcome-agent-1");
+    assert!(
+        element_text(&rt, "welcome")
+            .contains(&"Agent detection unavailable. You can still copy the prompt.".to_owned())
+    );
+    click(&mut rt, "welcome-copy");
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some(include_str!("migrate_prompt.md"))
+    );
+    press(&mut rt, Key::Right);
+    assert_eq!(rt.state.welcome, Some(Page::Finish));
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.welcome.is_none());
 }
 
 #[test]

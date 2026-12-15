@@ -131,6 +131,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .h_full()
         .fill(rgb(ground()))
         .on_layout(window_size)
+        .on_key_up(on_key_up)
         // Rune delivers native window focus to the view's first element only.
         .on_window_focus(|s: &mut Workspace, focused, _| {
             if s.hosts_started() {
@@ -249,8 +250,6 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             };
             actions::run(s, action, &serde_json::Value::Null, tx);
         })
-        // With no focused control, Rune sends releases only to the outermost node.
-        .on_key_up(input::on_key_up)
         .children(s.unified_title.then(|| {
             // The insets also change with no resize (full screen), and a rect that moves is
             // what reports them.
@@ -286,7 +285,21 @@ fn on_key(s: &mut Workspace, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if s.welcome.is_some() {
         return onboarding::key(s, event, tx);
     }
+    let id = input::key_identity(event, tx);
+    if tx.key_repeat() {
+        if s.welcome_keys.contains(&id) {
+            return true;
+        }
+    } else {
+        // Focus changes can prevent a release from reaching the app.
+        s.welcome_keys.remove(&id);
+    }
     s.hosts_started() && input::on_key(s, event, tx)
+}
+
+fn on_key_up(s: &mut Workspace, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    s.welcome_keys.remove(&input::key_identity(event, tx))
+        || s.hosts_started() && input::on_key_up(s, event, tx)
 }
 
 fn on_ime(s: &mut Workspace, event: &rune::Ime, tx: &mut Tx) -> bool {
