@@ -1,7 +1,7 @@
 //! No desktop notification service: Windows has none of the ones this client speaks.
 //! Every call fails with the same reason, which Settings → Notifications shows in the
 //! service row; the Desktop notifications switch stays, and sends nothing.
-use crate::app::notify::{Backend, Event, Note, Service, Session};
+use crate::app::notify::{Backend, Event, Note, ProbeFuture, ProbeStatus, Service, Session};
 
 /// Shown instead of a service state. The wording is the platform's, not a daemon's.
 fn unavailable() -> Service {
@@ -17,6 +17,10 @@ impl Desktop {
 }
 
 impl Backend for Desktop {
+    fn probe(&self) -> ProbeFuture {
+        Box::pin(std::future::ready(ProbeStatus::Unavailable))
+    }
+
     async fn ready(&mut self) -> Result<String, Service> {
         Err(unavailable())
     }

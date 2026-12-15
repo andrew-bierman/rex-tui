@@ -87,6 +87,7 @@ pub struct Workspace {
     pub welcome: Option<super::onboarding::Page>,
     /// Holds that began in Welcome, including controls Rune activates itself.
     pub(super) welcome_keys: HashSet<super::bindings::Identity>,
+    pub(super) onboarding_notification_probe: super::onboarding::NotificationProbe,
     pub panel: Option<Panel>,
     pub notices: Vec<Notice>,
     next_notice: u64,
@@ -314,6 +315,7 @@ impl Workspace {
             options,
             welcome: (!settings.onboarded).then_some(super::onboarding::Page::Welcome),
             welcome_keys: HashSet::new(),
+            onboarding_notification_probe: Default::default(),
             settings,
             settings_path: path,
             #[cfg(test)]

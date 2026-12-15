@@ -15,8 +15,8 @@ mod worker;
 use worker::Ledger;
 #[cfg(test)]
 pub use worker::Outbox;
-pub(crate) use worker::{Backend, Event, Session};
-pub use worker::{Command, Health, Service, TestResult};
+pub(crate) use worker::{Backend, Event, ProbeFuture, Session};
+pub use worker::{Command, Health, ProbeStatus, Service, TestResult};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NoteTarget {
@@ -51,29 +51,40 @@ impl Note {
     }
 }
 
+pub(super) enum Request {
+    Deliver(Command),
+    OnboardingProbe(u64),
+}
+
 pub struct Notifier {
-    notes: flume::Sender<Command>,
+    requests: flume::Sender<Request>,
 }
 
 impl Notifier {
+    pub(super) fn channel() -> (Self, flume::Receiver<Request>) {
+        let (requests, receiver) = flume::unbounded();
+        (Self { requests }, receiver)
+    }
+
     pub fn spawn(handle: AppHandle<Workspace>) -> Self {
-        let (notes, receiver) = flume::unbounded();
+        let (notifier, receiver) = Self::channel();
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return notifier;
+        };
         let _ = std::thread::Builder::new()
             .name("rex-notifications".into())
             .spawn(move || {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    return;
-                };
-                runtime.block_on(run(receiver, handle));
+                runtime.block_on(async { run(receiver, handle, &mut Desktop::new()).await });
             });
-        Self { notes }
+        notifier
     }
 
+    #[cfg(test)]
     pub fn send(&self, command: Command) -> bool {
-        self.notes.send(command).is_ok()
+        self.requests.send(Request::Deliver(command)).is_ok()
     }
 }
 
@@ -90,13 +101,7 @@ impl Workspace {
             if matches!(command, Command::Test) {
                 self.notification_health.test = TestResult::Sending;
             }
-            let handle = self.handle.clone();
-            if !self
-                .notifier
-                .get_or_insert_with(|| Notifier::spawn(handle))
-                .send(command)
-            {
-                self.notifier = None;
+            if !self.submit_notification(Request::Deliver(command)) {
                 self.notification_health.service =
                     Service::Unreachable("Notification worker stopped".into());
                 if self.notification_health.test == TestResult::Sending {
@@ -105,6 +110,30 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    pub(super) fn request_onboarding_notification_probe(&mut self, serial: u64) -> bool {
+        // Headless tests never start a real notification worker. Tests of the probe can
+        // install a channel and supply a reply or simulate a disconnected worker.
+        if cfg!(test) && self.notifier.is_none() {
+            return true;
+        }
+        self.submit_notification(Request::OnboardingProbe(serial))
+    }
+
+    fn submit_notification(&mut self, request: Request) -> bool {
+        let handle = self.handle.clone();
+        if self
+            .notifier
+            .get_or_insert_with(|| Notifier::spawn(handle))
+            .requests
+            .send(request)
+            .is_ok()
+        {
+            return true;
+        }
+        self.notifier = None;
+        false
     }
 
     /// The tab is on screen, or its notification was clicked. Asked once for the notes sent
@@ -145,21 +174,32 @@ pub fn notify_restart_failure(message: &str) -> anyhow::Result<()> {
 
 /// The worker: run commands, and follow what the desktop does with the notes it was given.
 /// A lost service reports one health update and waits for a later command to reconnect.
-async fn run(notes: flume::Receiver<Command>, handle: AppHandle<Workspace>) {
-    let mut desktop = Desktop::new();
+async fn run(
+    requests: flume::Receiver<Request>,
+    handle: AppHandle<Workspace>,
+    desktop: &mut impl Session,
+) {
     let mut ledger = Ledger::default();
     // Activation tokens for live notifications, where the desktop sends them.
     let mut tokens = HashMap::new();
     // Seeing a tab sends a command on every activity update; wake the UI only for news.
     let mut shown = ledger.health.clone();
+    let mut probe: Option<(u64, ProbeFuture)> = None;
     loop {
         tokio::select! {
-            command = notes.recv_async() => {
-                let Ok(command) = command else { return };
+            request = requests.recv_async() => {
+                let command = match request {
+                    Ok(Request::Deliver(command)) => command,
+                    Ok(Request::OnboardingProbe(serial)) => {
+                        probe = Some((serial, desktop.probe()));
+                        continue;
+                    }
+                    Err(_) => return,
+                };
                 // A test always answers: the UI is showing "Sending test…".
                 let test = matches!(command, Command::Test);
                 let identity = desktop.identity();
-                ledger.execute(command, &mut desktop).await;
+                ledger.execute(command, desktop).await;
                 if desktop.identity() != identity {
                     tokens.clear();
                 }
@@ -169,6 +209,17 @@ async fn run(notes: flume::Receiver<Command>, handle: AppHandle<Workspace>) {
                     let health = shown.clone();
                     handle.update(move |s, _| s.notification_health_posted(health, test));
                 }
+            }
+            (serial, status) = async {
+                match &mut probe {
+                    Some((serial, check)) => (*serial, check.await),
+                    None => std::future::pending().await,
+                }
+            } => {
+                probe = None;
+                handle.update_if(move |s, _| {
+                    s.onboarding_notification_probe.complete(serial, status)
+                });
             }
             event = desktop.event() => match event {
                 Event::ActivationToken(id, token) => {

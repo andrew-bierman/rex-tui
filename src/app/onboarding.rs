@@ -3,7 +3,7 @@ use super::{
     bindings::Input,
     integrations::{AGENTS, AgentStatus, Installed},
     keycaps,
-    notify::{Command, Service},
+    notify::ProbeStatus,
     theme::*,
     widgets::{Pill, app_logo, pill},
     workspace::Workspace,
@@ -21,9 +21,59 @@ pub enum Page {
     Finish,
 }
 
+#[derive(Default)]
+pub(super) struct NotificationProbe {
+    serial: u64,
+    state: ProbeState,
+}
+
+#[derive(Default, PartialEq)]
+enum ProbeState {
+    #[default]
+    Unchecked,
+    Checking,
+    Checked(ProbeStatus),
+}
+
+impl NotificationProbe {
+    fn start(&mut self) -> Option<u64> {
+        if self.state == ProbeState::Checking {
+            return None;
+        }
+        self.serial = self.serial.wrapping_add(1);
+        self.state = ProbeState::Checking;
+        Some(self.serial)
+    }
+
+    pub(super) fn complete(&mut self, serial: u64, status: ProbeStatus) -> bool {
+        if self.serial != serial || self.state != ProbeState::Checking {
+            return false;
+        }
+        self.state = ProbeState::Checked(status);
+        true
+    }
+
+    fn label(&self) -> &'static str {
+        match self.state {
+            ProbeState::Unchecked => "Not checked yet",
+            ProbeState::Checking => "Checking…",
+            ProbeState::Checked(ProbeStatus::Available) => "Available",
+            ProbeState::Checked(ProbeStatus::NotFound) => "Not found",
+            ProbeState::Checked(ProbeStatus::PermissionRequired) => "Permission required",
+            ProbeState::Checked(ProbeStatus::Unavailable) => "Unavailable",
+        }
+    }
+}
+
+pub(super) fn open(s: &mut Workspace) {
+    s.onboarding_notification_probe.state = ProbeState::Unchecked;
+    s.welcome = Some(Page::Welcome);
+}
+
 fn dismiss(s: &mut Workspace, tx: &mut Tx) {
     tx.blur();
     s.welcome = None;
+    s.onboarding_notification_probe.state = ProbeState::Unchecked;
     if !s.settings.onboarded {
         s.settings.onboarded = true;
         s.save();
@@ -33,29 +83,40 @@ fn dismiss(s: &mut Workspace, tx: &mut Tx) {
 
 fn advance(s: &mut Workspace, tx: &mut Tx) {
     let next = match s.welcome {
-        Some(Page::Welcome) => appearance::enter(s, tx),
-        Some(Page::Appearance) => {
-            s.refresh_integrations();
-            s.notification_command(Command::Check);
-            Page::Integrations
-        }
+        Some(Page::Welcome) => Page::Appearance,
+        Some(Page::Appearance) => Page::Integrations,
         Some(Page::Integrations) => Page::Migration(None),
         Some(Page::Migration(_)) => Page::Finish,
         Some(Page::Finish) => return dismiss(s, tx),
         None => return,
     };
-    tx.blur();
-    s.welcome = Some(next);
+    show_page(s, tx, next);
 }
 
 fn previous(s: &mut Workspace, tx: &mut Tx) {
-    tx.blur();
-    s.welcome = Some(match s.welcome {
+    let page = match s.welcome {
         Some(Page::Finish) => Page::Migration(None),
         Some(Page::Migration(_)) => Page::Integrations,
-        Some(Page::Integrations) => appearance::enter(s, tx),
+        Some(Page::Integrations) => Page::Appearance,
         _ => Page::Welcome,
-    });
+    };
+    show_page(s, tx, page);
+}
+
+fn show_page(s: &mut Workspace, tx: &mut Tx, page: Page) {
+    tx.blur();
+    s.welcome = Some(page);
+    if page == Page::Appearance {
+        appearance::enter(s, tx);
+    } else if page == Page::Integrations {
+        s.refresh_integrations();
+        if let Some(serial) = s.onboarding_notification_probe.start()
+            && !s.request_onboarding_notification_probe(serial)
+        {
+            s.onboarding_notification_probe
+                .complete(serial, ProbeStatus::Unavailable);
+        }
+    }
 }
 
 pub fn preview_key(s: &mut Workspace, event: &KeyEvent, pressed: bool, tx: &mut Tx) -> bool {
@@ -123,14 +184,7 @@ fn integrations(s: &Workspace) -> El {
         AgentStatus::Unknown => "Not checked".into(),
         AgentStatus::Unavailable(_) => "Unavailable".into(),
     };
-    let service = match s.notification_health.service {
-        Service::Available => "Available",
-        Service::Unchecked => "Not checked yet",
-        Service::NotFound => "Not found",
-        Service::Unreachable(_) => "Unreachable",
-        Service::Rejected => "Rejected",
-        Service::Unavailable(_) => "Unavailable",
-    };
+    let service = s.onboarding_notification_probe.label();
     col()
         .gap(12.)
         .child(note(format!("Rex Agent Skill · {skill}")))

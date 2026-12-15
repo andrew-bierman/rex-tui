@@ -1,7 +1,7 @@
 //! The freedesktop notification service over D-Bus, on a worker thread so the bus never
 //! blocks the UI. Calls and signals are pinned to the service's current owner, so ids
 //! from a replaced service are never reused.
-use crate::app::notify::{Backend, Event, Kind, Note, Service, Session};
+use crate::app::notify::{Backend, Event, Kind, Note, ProbeFuture, ProbeStatus, Service, Session};
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use zbus::{Connection, Proxy, Variant};
@@ -125,6 +125,43 @@ async fn bounded<T>(
         .map_err(failure)
 }
 
+async fn name_owner(conn: &Connection) -> zbus::Result<zbus::names::OwnedUniqueName> {
+    Ok(zbus::fdo::DBusProxy::new(conn)
+        .await?
+        .get_name_owner(DEST.try_into().expect("constant bus name"))
+        .await?)
+}
+
+async fn probe_session(
+    connection: impl std::future::Future<Output = zbus::Result<Connection>>,
+) -> ProbeStatus {
+    let result = bounded(async {
+        let conn = connection.await?;
+        let owner = name_owner(&conn).await?;
+        // A unique name cannot be activated, even if the daemon leaves after the lookup.
+        let reply = conn
+            .call_method(
+                Some(owner.as_str()),
+                PATH,
+                Some(DEST),
+                "GetServerInformation",
+                &(),
+            )
+            .await?;
+        reply
+            .body()
+            .deserialize::<(String, String, String, String)>()?;
+        Ok(())
+    })
+    .await;
+
+    match result {
+        Ok(()) => ProbeStatus::Available,
+        Err(Service::NotFound) => ProbeStatus::NotFound,
+        Err(_) => ProbeStatus::Unavailable,
+    }
+}
+
 impl Desktop {
     pub fn new() -> Self {
         Self {
@@ -139,10 +176,7 @@ impl Desktop {
         // A real answer, not merely a connection to the session bus. Also allows D-Bus
         // activation of an installed notification daemon.
         let _: (String, String, String, String) = service.call("GetServerInformation", &()).await?;
-        let owner = zbus::fdo::DBusProxy::new(&conn)
-            .await?
-            .get_name_owner(DEST.try_into().expect("constant bus name"))
-            .await?;
+        let owner = name_owner(&conn).await?;
         let identity = format!("{}:{owner}", conn.server_guid());
         // Pin calls/signals to this daemon: ids from a replaced service are never reused.
         let proxy = Proxy::new_owned(conn, owner.to_string(), PATH, DEST).await?;
@@ -156,16 +190,14 @@ impl Desktop {
 }
 
 impl Backend for Desktop {
+    fn probe(&self) -> ProbeFuture {
+        Box::pin(probe_session(Connection::session()))
+    }
+
     async fn ready(&mut self) -> Result<String, Service> {
         if let Some(bus) = &self.bus {
             let conn = bus.proxy.connection();
-            let owner = bounded(async {
-                Ok(zbus::fdo::DBusProxy::new(conn)
-                    .await?
-                    .get_name_owner(DEST.try_into().expect("constant bus name"))
-                    .await?)
-            })
-            .await;
+            let owner = bounded(name_owner(conn)).await;
             match owner {
                 Ok(owner) if format!("{}:{owner}", conn.server_guid()) == bus.identity => {
                     let _: (String, String, String, String) =
@@ -312,6 +344,95 @@ pub fn restart_failure(message: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires dbus-daemon on PATH"]
+    async fn onboarding_probe_only_contacts_a_live_name_owner() {
+        use crate::app::scratch::Folder;
+        use std::{process::Stdio, time::Duration};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        use zbus::connection::Builder;
+
+        struct Notifications;
+
+        #[zbus::interface(name = "org.freedesktop.Notifications")]
+        impl Notifications {
+            fn get_server_information(&self) -> (&str, &str, &str, &str) {
+                ("private fixture", "Rex test", "1", "1.2")
+            }
+        }
+
+        let root = Folder::new("notify-probe");
+        let marker = root.join("activated");
+        let script = root.join("activation.sh");
+        std::fs::write(&script, "touch -- \"$1\"\n").unwrap();
+        std::fs::write(
+            root.join(format!("{DEST}.service")),
+            format!("[D-BUS Service]\nName={DEST}\nExec=/bin/sh {script:?} {marker:?}\n"),
+        )
+        .unwrap();
+        let service_dir = root
+            .path()
+            .to_string_lossy()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;");
+        let config = root.join("bus.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<busconfig><type>session</type><auth>EXTERNAL</auth>\
+                 <listen>unix:path={service_dir}/bus</listen>\
+                 <servicedir>{service_dir}</servicedir><policy context=\"default\">\
+                 <allow own=\"*\"/><allow send_destination=\"*\"/>\
+                 <allow receive_sender=\"*\"/></policy></busconfig>"
+            ),
+        )
+        .unwrap();
+        let mut bus = tokio::process::Command::new("dbus-daemon")
+            .args(["--nofork", "--print-address=1", "--config-file"])
+            .arg(&config)
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(bus.stdout.take().unwrap());
+        let mut address = String::new();
+        tokio::time::timeout(Duration::from_secs(5), stdout.read_line(&mut address))
+            .await
+            .expect("private bus announced its address within five seconds")
+            .unwrap();
+        let address = address.trim();
+        let observer = Builder::address(address).build().await.unwrap();
+        let bus_proxy = zbus::fdo::DBusProxy::new(&observer).await.unwrap();
+        assert!(
+            bus_proxy
+                .list_activatable_names()
+                .await
+                .unwrap()
+                .iter()
+                .any(|name| name.as_str() == DEST)
+        );
+        let name = DEST.try_into().unwrap();
+        assert!(!bus_proxy.name_has_owner(name).await.unwrap());
+        let check = || probe_session(Builder::address(address).build());
+        assert_eq!(check().await, ProbeStatus::NotFound);
+        assert!(
+            !marker.exists(),
+            "an activatable service must stay inactive"
+        );
+
+        let service = Builder::address(address)
+            .serve_at(PATH, Notifications)
+            .name(DEST)
+            .build()
+            .await
+            .unwrap();
+        assert_eq!(check().await, ProbeStatus::Available);
+        assert!(service.release_name(DEST).await.unwrap());
+        assert_eq!(check().await, ProbeStatus::NotFound);
+        assert!(!marker.exists());
+        bus.kill().await.unwrap();
+    }
 
     #[test]
     fn urgency_is_critical_only_for_blocked_and_error() {

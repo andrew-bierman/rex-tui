@@ -5891,6 +5891,125 @@ fn the_switcher_names_its_highlighted_row_to_assistive_technology() {
 }
 
 #[test]
+fn welcome_integration_probes_coalesce_and_only_the_current_request_settles() {
+    use super::{
+        integrations::AgentStatus,
+        notify::{Health, Notifier, ProbeStatus, Request, Service, TestResult},
+        onboarding::{self, Page},
+    };
+
+    let mut ws = workspace();
+    onboarding::open(&mut ws);
+    let (notifier, requests) = Notifier::channel();
+    ws.notifier = Some(notifier);
+    let settings_health = Health {
+        service: Service::NotFound,
+        test: TestResult::Sending,
+    };
+    ws.notification_health = settings_health.clone();
+    let mut rt = runtime_at(ws, (640., 480.));
+    rt.on_key = Some(super::on_key);
+    let request = || match requests.try_recv().expect("onboarding request") {
+        Request::OnboardingProbe(serial) => serial,
+        Request::Deliver(_) => {
+            panic!("welcome must not request notification delivery or readiness")
+        }
+    };
+    let expect_label = |rt: &mut Runtime<Workspace>, words| {
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| !el.exiting && el.text.as_deref() == Some(words)),
+            "missing {words:?}"
+        );
+    };
+
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Right);
+    let first = request();
+    expect_label(&mut rt, "Rex Agent Skill · Checking…");
+    expect_label(&mut rt, "Notification service · Checking…");
+    assert_eq!(
+        rt.state.integrations.ran,
+        [vec!["--autostart=false", "skill", "status", "--json"]]
+    );
+    press(&mut rt, Key::Left);
+    press(&mut rt, Key::Right);
+    assert!(requests.is_empty());
+    assert_eq!(rt.state.integrations.ran.len(), 1);
+
+    rt.update(|s, _| {
+        s.apply_agent_status(Ok(r#"{"harnesses":[]}"#.into()));
+        assert!(
+            s.onboarding_notification_probe
+                .complete(first, ProbeStatus::Available)
+        );
+    });
+    expect_label(&mut rt, "Notification service · Available");
+    assert!(matches!(
+        rt.state.integrations.status,
+        AgentStatus::Ready(_)
+    ));
+
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+    press(&mut rt, Key::Left);
+    let equal = request();
+    expect_label(&mut rt, "Notification service · Checking…");
+    rt.update(|s, _| {
+        assert!(
+            s.onboarding_notification_probe
+                .complete(equal, ProbeStatus::Available)
+        );
+        s.apply_agent_status(Err("Rex CLI not found".into()));
+    });
+    expect_label(&mut rt, "Notification service · Available");
+    expect_label(&mut rt, "Rex Agent Skill · Unavailable");
+
+    press(&mut rt, Key::Left);
+    press(&mut rt, Key::Right);
+    let stale = request();
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.welcome.is_none());
+    rt.update(|s, _| {
+        assert!(
+            !s.onboarding_notification_probe
+                .complete(stale, ProbeStatus::Available)
+        );
+        onboarding::open(s);
+    });
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Right);
+    let current = request();
+    assert_ne!(current, stale);
+    rt.update(|s, _| {
+        assert!(
+            !s.onboarding_notification_probe
+                .complete(stale, ProbeStatus::Available)
+        );
+    });
+    expect_label(&mut rt, "Notification service · Checking…");
+    rt.update(|s, _| {
+        assert!(
+            s.onboarding_notification_probe
+                .complete(current, ProbeStatus::NotFound)
+        );
+    });
+    expect_label(&mut rt, "Notification service · Not found");
+
+    drop(requests);
+    press(&mut rt, Key::Left);
+    press(&mut rt, Key::Right);
+    expect_label(&mut rt, "Notification service · Unavailable");
+    assert!(rt.state.notifier.is_none());
+    assert_eq!(rt.state.notification_health, settings_health);
+    assert!(rt.state.notification_outbox.commands.is_empty());
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+}
+
+#[test]
 fn welcome_draws_each_step_at_minimum_size() {
     let Some(mut camera) = pane_verb_tests::Camera::new() else {
         return;

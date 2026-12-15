@@ -1,5 +1,4 @@
 //! Local previews of the workspace and the current terminal colour assignment.
-use super::Page;
 use crate::app::{
     theme::*,
     themes_view::swatch,
@@ -12,7 +11,7 @@ use rex_rune::{
 };
 use rune::{El, Tx, col, el, row, text};
 
-pub(super) fn enter(s: &mut Workspace, tx: &mut Tx) -> Page {
+pub(super) fn enter(s: &mut Workspace, tx: &mut Tx) {
     // First-run startup has yet to resolve the saved themes. The existing catalog
     // reads custom palette files on its worker, with no server connection.
     if !s.hosts_started()
@@ -23,7 +22,6 @@ pub(super) fn enter(s: &mut Workspace, tx: &mut Tx) -> Page {
     {
         s.scan_themes(false, tx);
     }
-    Page::Appearance
 }
 
 pub(super) fn view(s: &Workspace) -> El {
