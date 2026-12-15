@@ -15,7 +15,7 @@ const HEADER: f32 = 56.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Section {
-    Binary,
+    Cli,
     Server,
     Api,
     Hosts,
@@ -25,7 +25,7 @@ enum Section {
 
 impl Section {
     const ALL: [Self; 6] = [
-        Self::Binary,
+        Self::Cli,
         Self::Server,
         Self::Api,
         Self::Hosts,
@@ -35,7 +35,7 @@ impl Section {
 
     fn heading(self) -> (&'static str, &'static str, &'static Icon) {
         match self {
-            Self::Binary => ("Rex Binary", "Local installation", &TERMINAL),
+            Self::Cli => ("Rex CLI", "Local installation", &TERMINAL),
             Self::Server => ("Rex Server", "Active connection", &SERVER),
             Self::Api => ("Rex API", "Control protocol", &COMMAND),
             Self::Hosts => ("Hosts", "Saved connections", &SIDEBAR),
@@ -46,7 +46,7 @@ impl Section {
 
     fn summary(self) -> &'static str {
         match self {
-            Self::Binary => "See Settings → Developer for the local Rex CLI.",
+            Self::Cli => "See Settings → Developer for the local Rex CLI.",
             Self::Server => "See Settings → Server for the last report from the active host.",
             Self::Api => "The API console is unavailable in this version.",
             Self::Hosts => "See Settings → Remote Hosts for saved connections.",
@@ -62,7 +62,7 @@ impl Section {
             .map(|h| &h.model)
             .filter(|m| m.connected);
         match self {
-            Self::Binary => (
+            Self::Cli => (
                 "Rex Rune version",
                 rex_rune::format_version(env!("CARGO_PKG_VERSION")),
             ),
@@ -103,7 +103,7 @@ pub struct Dialog {
 pub fn open(s: &mut Workspace) {
     s.open_panel(
         PanelKind::Diagnostics(Dialog {
-            section: Section::Binary,
+            section: Section::Cli,
             inspector: false,
         }),
         "Diagnostics",
@@ -186,15 +186,21 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
             col()
                 .grow(1.)
                 .min_w(0.)
-                .child(text(name).font(strong(15.)).color(rgb(ink())).truncate())
+                .child(
+                    text(name)
+                        .key("diagnostics-heading")
+                        .font(strong(15.))
+                        .color(rgb(ink()))
+                        .truncate(),
+                )
                 .child(text(subtitle).font(ui(12.)).color(rgb(muted())).truncate()),
         )
         .child(button(
             "diagnostics-toggle",
             if d.inspector {
-                "Hide inspector"
+                "Hide Inspector"
             } else {
-                "Show inspector"
+                "Show Inspector"
             },
             Pill::Neutral,
             |s, _| {
@@ -223,7 +229,7 @@ pub fn dialog(s: &Workspace, d: &Dialog, viewport: [f32; 2]) -> El {
                 .h_full()
                 .padding(20.)
                 .fill(rgb(ground()))
-                .children((!overlay || !d.inspector).then(|| footnote(d.section.summary()))),
+                .child(footnote(d.section.summary()).key("diagnostics-summary")),
         );
     if d.inspector {
         let (label, value) = d.section.fact(s);
