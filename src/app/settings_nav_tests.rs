@@ -723,16 +723,11 @@ fn developer_shows_missing_cli_and_copies_only_local_fields() {
     use rex_rune::platform::local;
 
     let mut rt = settings(2, (1024., 700.));
-    let socket = if local::supports_unix_sockets() {
-        rt.state
-            .test_folder
-            .as_ref()
-            .unwrap()
-            .join("offline rex.sock")
+    let endpoint = if local::supports_unix_sockets() {
+        "unix:///nonexistent/rex test.sock".to_owned()
     } else {
-        local::default_socket()
+        format!("unix://{}", local::default_socket().display())
     };
-    let endpoint = format!("unix://{}", socket.display());
     let clipboard = rune::clipboard::memory();
     rt.use_clipboard(&clipboard);
     click(&mut rt, "settings-section:developer");
