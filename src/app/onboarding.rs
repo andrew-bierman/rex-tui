@@ -1,5 +1,6 @@
 //! The first window has no hosts yet. Reopening the tour uses the same local controls.
 use super::{
+    bindings::Input,
     integrations::{AGENTS, AgentStatus, Installed},
     keycaps,
     notify::{Command, Service},
@@ -54,6 +55,40 @@ fn previous(s: &mut Workspace, tx: &mut Tx) {
         Some(Page::Integrations) => Page::Appearance,
         _ => Page::Welcome,
     });
+}
+
+pub fn preview_key(s: &mut Workspace, event: &KeyEvent, pressed: bool, tx: &mut Tx) -> bool {
+    let open = s.welcome.is_some();
+    if !open && s.welcome_keys.is_empty() {
+        return false;
+    }
+    let identity = Input {
+        event,
+        code: tx.physical_key(),
+        base: tx.key_base(),
+        repeat: tx.key_repeat(),
+    }
+    .identity();
+    if !pressed {
+        let held_in_guide = s.welcome_keys.remove(&identity);
+        if open || held_in_guide {
+            // A workspace hold can end during the guide. Retire its bookkeeping
+            // without sending a release to the terminal beneath the overlay.
+            s.forwarded.remove(&identity);
+            s.bindings.consumed.remove(&identity);
+        }
+        return open || held_in_guide;
+    }
+    if tx.key_repeat() {
+        return open || s.welcome_keys.contains(&identity);
+    }
+    if open {
+        s.welcome_keys.insert(identity);
+    } else {
+        // A fresh press also retires a hold whose release happened out of focus.
+        s.welcome_keys.remove(&identity);
+    }
+    false
 }
 
 pub fn key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {

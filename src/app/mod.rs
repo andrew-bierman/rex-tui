@@ -131,6 +131,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .h_full()
         .fill(rgb(ground()))
         .on_layout(window_size)
+        .on_key_preview(onboarding::preview_key)
         // Rune delivers native window focus to the view's first element only.
         .on_window_focus(|s: &mut Workspace, focused, _| {
             if s.hosts_started() {

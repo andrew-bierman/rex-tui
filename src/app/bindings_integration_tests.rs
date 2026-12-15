@@ -9,7 +9,13 @@ fn overrides(ws: &mut Workspace, value: Value) {
     ws.local_keymap = actions::resolve(&ws.settings.shortcut_file.overrides);
     ws.keymap_generation += 1;
 }
-fn key(rt: &mut Runtime<Workspace>, code: Code, event: KeyEvent, pressed: bool, repeat: bool) {
+pub(super) fn key(
+    rt: &mut Runtime<Workspace>,
+    code: Code,
+    event: KeyEvent,
+    pressed: bool,
+    repeat: bool,
+) {
     rt.physical_key_input(
         PhysicalInput::Key {
             key: code,

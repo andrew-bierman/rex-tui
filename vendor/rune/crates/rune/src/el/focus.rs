@@ -6,6 +6,8 @@ use crate::color::Color;
 use crate::el::{El, InputKeyFn, Outline, PressFn, RoleTag, StepFn, StepLimitFn, Tx};
 use crate::states::downcast;
 
+type KeyPreview = Rc<dyn Fn(crate::states::States<'_>, &crate::KeyEvent, bool, &mut Tx) -> bool>;
+
 #[derive(Clone)]
 pub(crate) struct FocusSpec {
     pub physical: Option<crate::input::physical_input::Handler>,
@@ -43,6 +45,7 @@ pub(crate) struct FocusSpec {
     pub step_limit: Option<StepLimitFn>,
     /// `on_key_up`.
     pub key_up: Option<InputKeyFn>,
+    pub key_preview: Option<KeyPreview>,
     /// `El::on_key`: keys while this element or one inside it has focus.
     pub key: Option<InputKeyFn>,
 }
@@ -71,6 +74,7 @@ impl crate::cold::Empty for FocusSpec {
         step: None,
         step_limit: None,
         key_up: None,
+        key_preview: None,
         key: None,
     };
 }
@@ -82,6 +86,13 @@ pub(crate) struct ModalSpec {
 }
 
 impl El {
+    /// On the app view's root, take a key before it reaches focus, editing or window shortcuts.
+    /// The boolean is true for a press and false for a release. Return false to route as usual.
+    pub fn on_key_preview<S: 'static>(mut self, f: impl Fn(&mut S, &crate::KeyEvent, bool, &mut Tx) -> bool + 'static) -> Self {
+        self.cold_mut().focus.key_preview = Some(Rc::new(move |s, key, pressed, tx| f(downcast::<S>(s), key, pressed, tx)));
+        self
+    }
+
     /// Keys while this element, or a control inside it, has focus: `f` sees each key before
     /// focus navigation (arrows in a group, Return and Space presses), the default button and
     /// the window's `on_key`, and returns true to consume it. Keys typed into a focused text

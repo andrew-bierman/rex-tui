@@ -10,6 +10,7 @@ impl<S: 'static> Runtime<S> {
         one.focused = self.focused_key();
         if matches!(ev.key, crate::Key::Modifier { .. }) { return !repeat && self.route_modifier(ev, one); }
         one.key_repeat = repeat;
+        if self.preview_key(ev, true, one) { return true; }
         let shown = self.focus.keyboard() || self.focus.hovered();
         if focus::navigates(ev) { self.focus.step(focus_machine::FocusEvent::Navigated); }
         // With no focused element, app-owned navigation (e.g. a toolbar)
@@ -92,6 +93,11 @@ impl<S: 'static> Runtime<S> {
         if !repeat && self.selection_key(ev, one) { return true; }
         if !repeat && self.context_menu_key(ev, one) { return true; }
         self.page_scroll(ev) || self.playground_key(ev, one)
+    }
+
+    pub(super) fn preview_key(&mut self, ev: &KeyEvent, pressed: bool, tx: &mut Tx) -> bool {
+        let Some(f) = self.nodes.get(self.app_root()).and_then(|n| n.focus.key_preview.clone()) else { return false };
+        Tx::took(f(states!(self), ev, pressed, tx), tx)
     }
 
     /// `AppSpec::on_key`, given the stage's state while the playground shows one of the app's.

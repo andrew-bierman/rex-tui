@@ -92,6 +92,8 @@ mod titles_tests;
 mod toolbar_reveal_tests;
 #[path = "updates_tests.rs"]
 mod updates_tests;
+#[path = "welcome_tests.rs"]
+mod welcome_tests;
 #[path = "wiring_tests.rs"]
 mod wiring_tests;
 #[path = "workspace_fixes_tests.rs"]
@@ -5884,44 +5886,6 @@ fn the_switcher_names_its_highlighted_row_to_assistive_technology() {
         Some(serde_json::json!(format!("entry:{}", first + 1))),
         "moving the highlight moves the active descendant"
     );
-}
-
-#[test]
-fn welcome_precedes_host_start_and_skip_persists() {
-    use super::onboarding::Page;
-    let owner = workspace();
-    assert!(!Settings::load(&owner.settings_path).unwrap().onboarded);
-    std::fs::write(&owner.settings_path, b"").unwrap();
-    let fresh = relaunch(&owner);
-    assert!(!fresh.hosts_started());
-    let mut rt = runtime_at(fresh, (640., 480.));
-    rt.on_key = Some(super::on_key);
-    assert!(has(&rt, "welcome-next"));
-    press(&mut rt, Key::Enter);
-    assert_eq!(rt.state.welcome, Some(Page::Appearance));
-    click(&mut rt, "welcome-tabs");
-    assert!(!Settings::load(&owner.settings_path).unwrap().onboarded);
-    click(&mut rt, "welcome-back");
-    assert_eq!(rt.state.welcome, Some(Page::Welcome));
-    for _ in 0..4 {
-        click(&mut rt, "welcome-next");
-        assert!(rt.state.hosts.is_empty());
-    }
-    assert_eq!(rt.state.welcome, Some(Page::Finish));
-    press(&mut rt, Key::Escape);
-    assert!(rt.state.welcome.is_none());
-    assert!(rt.state.hosts_started());
-    assert!(Settings::load(&owner.settings_path).unwrap().onboarded);
-    assert!(relaunch(&owner).welcome.is_none());
-}
-
-#[test]
-fn welcome_preserves_legacy_preferences() {
-    let owner = workspace();
-    std::fs::write(&owner.settings_path, br#"{"ui_scale":1.1}"#).unwrap();
-    let saved = Settings::load(&owner.settings_path).unwrap();
-    assert!(saved.onboarded);
-    assert_eq!(saved.ui_scale, 1.1);
 }
 
 #[test]

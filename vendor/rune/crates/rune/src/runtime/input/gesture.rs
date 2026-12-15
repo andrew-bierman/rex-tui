@@ -219,7 +219,7 @@ impl<S: 'static> Runtime<S> {
     /// `physical_then` instead, so the focused `on_physical_input` hears it first.
     pub fn key_up(&mut self, ev: KeyEvent) -> bool {
         if !self.wants_key_up() { return false; }
-        if self.queue.is_empty() && !self.dirty && self.eat_ime_key_up() { return false; }
+        if self.queue.is_empty() && !self.dirty && !self.has_key_preview() && self.eat_ime_key_up() { return false; }
         self.queue.push(Action::KeyUp(ev));
         true
     }
@@ -231,7 +231,11 @@ impl<S: 'static> Runtime<S> {
 
     /// Some element hears key releases, so a host maps them to logical keys.
     pub(crate) fn wants_key_up(&self) -> bool {
-        self.has_key_up || !self.queue.is_empty() || self.dirty
+        self.has_key_up || self.has_key_preview() || !self.queue.is_empty() || self.dirty
+    }
+
+    fn has_key_preview(&self) -> bool {
+        self.nodes.get(self.app_root()).is_some_and(|n| n.focus.key_preview.is_some())
     }
 
     /// Records a key press for [`Self::route_key_up`]: whether it belongs to an open IME
@@ -253,9 +257,12 @@ impl<S: 'static> Runtime<S> {
     /// element with a handler (deepest first), inside the open modal if there is one. If focus moved since the key went down, the element that had
     /// focus on the press (and its ancestors) hears the release first.
     pub(super) fn route_key_up(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.eat_ime_key_up() { return false; }
+        let ime_took = self.eat_ime_key_up();
         tx.focused = self.focused_key();
+        let preview_took = self.preview_key(ev, false, tx);
+        if ime_took { return preview_took; }
         let pressed = self.key_releases.route().and_then(|p| self.live_index(&p));
+        if preview_took { return true; }
         let focused = self.focus.path().and_then(|p| self.live_index(p));
         let secure = [pressed, focused].into_iter().flatten()
             .any(|i| self.nodes[i].input.as_ref().is_some_and(|input| input.edit.is_secure()));
