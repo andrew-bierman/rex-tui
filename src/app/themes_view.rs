@@ -282,7 +282,7 @@ pub(super) fn dots(colors: impl IntoIterator<Item = u32>, background: Option<u32
         }))
 }
 
-fn swatch(preview: ThemePreview) -> El {
+pub(super) fn swatch(preview: ThemePreview) -> El {
     col()
         .key("theme-swatch")
         .size(SWATCH_W, SWATCH_H)

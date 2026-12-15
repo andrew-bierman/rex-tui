@@ -8,8 +8,9 @@ use super::{
     widgets::{Pill, app_logo, pill},
     workspace::Workspace,
 };
-use rex_rune::settings::{ChromeTheme, TerminalThemeChoice};
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
+
+mod appearance;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
@@ -32,7 +33,7 @@ fn dismiss(s: &mut Workspace, tx: &mut Tx) {
 
 fn advance(s: &mut Workspace, tx: &mut Tx) {
     let next = match s.welcome {
-        Some(Page::Welcome) => Page::Appearance,
+        Some(Page::Welcome) => appearance::enter(s, tx),
         Some(Page::Appearance) => {
             s.refresh_integrations();
             s.notification_command(Command::Check);
@@ -52,7 +53,7 @@ fn previous(s: &mut Workspace, tx: &mut Tx) {
     s.welcome = Some(match s.welcome {
         Some(Page::Finish) => Page::Migration(None),
         Some(Page::Migration(_)) => Page::Integrations,
-        Some(Page::Integrations) => Page::Appearance,
+        Some(Page::Integrations) => appearance::enter(s, tx),
         _ => Page::Welcome,
     });
 }
@@ -106,79 +107,6 @@ pub fn key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn note(label: impl Into<String>) -> El {
     text(label.into()).font(ui(14.)).color(rgb(muted())).wrap()
-}
-
-fn appearance(s: &Workspace) -> El {
-    let vertical = s.settings.vertical_tabs;
-    let chrome = s.settings.chrome_theme;
-    let paired = s.settings.terminal_theme == TerminalThemeChoice::FollowChrome;
-    col()
-        .gap(12.)
-        .child(
-            row()
-                .gap(10.)
-                .child(pill(
-                    "welcome-tabs",
-                    if vertical {
-                        "Tabs · Sidebar"
-                    } else {
-                        "Tabs · Top"
-                    },
-                    Pill::Neutral,
-                    32.,
-                    move |s, _| s.set_vertical_tabs(!vertical),
-                ))
-                .child(pill(
-                    "welcome-smaller",
-                    "−",
-                    Pill::Neutral,
-                    32.,
-                    |s, tx| s.change_ui_scale(-1, tx),
-                ))
-                .child(note(format!("Zoom {:.0}%", s.settings.ui_scale * 100.)))
-                .child(pill("welcome-larger", "+", Pill::Neutral, 32., |s, tx| {
-                    s.change_ui_scale(1, tx)
-                })),
-        )
-        .child(
-            row()
-                .gap(10.)
-                .child(pill(
-                    "welcome-chrome",
-                    &format!("Interface · {}", chrome.name()),
-                    Pill::Neutral,
-                    32.,
-                    move |s, tx| {
-                        let all = ChromeTheme::ALL;
-                        let i = all.iter().position(|c| *c == chrome).unwrap_or_default();
-                        s.set_chrome(all[(i + 1) % all.len()], tx);
-                    },
-                ))
-                .child(pill(
-                    "welcome-terminal",
-                    &format!(
-                        "Terminal · {}",
-                        Workspace::theme_label(&s.settings.terminal_theme)
-                    ),
-                    Pill::Neutral,
-                    32.,
-                    move |s, _| {
-                        let choice = if paired {
-                            TerminalThemeChoice::FollowServer
-                        } else {
-                            TerminalThemeChoice::FollowChrome
-                        };
-                        if let Err(error) =
-                            s.apply_theme_slot(super::workspace::ThemeSlot::Default, Some(choice))
-                        {
-                            s.notify(error.to_string());
-                        }
-                    },
-                )),
-        )
-        .child(note(
-            "Choose a control to change it. Zoom applies to the workspace.",
-        ))
 }
 
 fn integrations(s: &Workspace) -> El {
@@ -284,7 +212,7 @@ pub fn view(s: &Workspace, page: Page) -> El {
                 "Set up this window, check integrations and learn your shortcuts. You can return here from Commands.",
             ),
         ),
-        Page::Appearance => ("Appearance", appearance(s)),
+        Page::Appearance => ("Appearance", appearance::view(s)),
         Page::Integrations => ("Integrations", integrations(s)),
         Page::Migration(i) => ("Bring your workflow", migration(s, i)),
         Page::Finish => ("Your shortcuts", shortcuts(s)),

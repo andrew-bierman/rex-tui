@@ -8,7 +8,7 @@ use super::{
 };
 use rex_rune::{
     settings::TerminalThemeChoice,
-    terminal_theme::{ThemeCatalog, ThemeInfo, ThemePreview, paired},
+    terminal_theme::{TerminalTheme, ThemeCatalog, ThemeInfo, ThemePreview, paired},
 };
 use rune::Tx;
 
@@ -89,12 +89,16 @@ impl Workspace {
         true
     }
 
-    pub(super) fn open_compact_themes(&mut self, tx: &mut Tx) {
-        let slot = if self.settings.light_theme.is_some() || self.settings.dark_theme.is_some() {
+    pub(super) fn compact_theme_slot(&self) -> ThemeSlot {
+        if self.settings.light_theme.is_some() || self.settings.dark_theme.is_some() {
             self.active_theme_slot()
         } else {
             ThemeSlot::Default
-        };
+        }
+    }
+
+    pub(super) fn open_compact_themes(&mut self, tx: &mut Tx) {
+        let slot = self.compact_theme_slot();
         self.scan_themes(false, tx);
         let title = format!("Terminal theme · {}", slot.label());
         self.open_panel(
@@ -148,7 +152,11 @@ impl Workspace {
         } else {
             row.theme.as_ref()
         };
-        let palette = palette_of(chrome);
+        self.preview_theme_colors(theme)
+    }
+
+    pub(super) fn preview_theme_colors(&self, theme: Option<&TerminalTheme>) -> ThemePreview {
+        let palette = palette_of(self.settings.chrome_theme);
         let defaults = TermColors::of(None, palette);
         ThemePreview::new(
             theme,

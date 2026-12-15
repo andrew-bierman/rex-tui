@@ -40,6 +40,8 @@ mod navigation_tests;
 mod nerd_symbols_tests;
 #[path = "notification_tests.rs"]
 mod notification_tests;
+#[path = "onboarding_appearance_tests.rs"]
+mod onboarding_appearance_tests;
 #[path = "pane_ergonomics_tests.rs"]
 mod pane_ergonomics_tests;
 #[path = "pane_header_icon_tests.rs"]
