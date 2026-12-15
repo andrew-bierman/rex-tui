@@ -192,6 +192,10 @@ class Desktop:
         return subprocess.check_output(["xdotool", *map(str, args)], env=self.env, text=True, timeout=15).strip()
 
     def launch(self, sid, config, size="1440x900", extra_env=None, log=None, binary=None):
+        # These probes need terminal input from the first keystroke.
+        config = Path(config)
+        if not config.exists() and config.parent.is_dir():
+            config.write_text('{"onboarded": true}')
         env = dict(self.env, **(extra_env or {}))
         app = subprocess.Popen([binary or BIN, "--session", sid, "--config", str(config), "--window-size", size], env=env,
                                stdout=log or subprocess.DEVNULL, stderr=log or subprocess.DEVNULL)
@@ -247,6 +251,8 @@ def run():
             owned.append(sid)
             bad_config = Path("/proc/rex-accept-unwritable/workspace.json")  # saves fail: an error toast
             app, window = desk.launch(sid, bad_config)
+            desk.key("Escape")  # The unwritable fixture cannot be seeded.
+            time.sleep(1.5)  # Allow the requested session to attach after Welcome.
             desk.type("cat -vT")
             desk.key("Return")
             time.sleep(0.5)
