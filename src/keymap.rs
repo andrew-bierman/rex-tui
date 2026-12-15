@@ -988,7 +988,7 @@ mod tests {
             ("cmd+v", "pane.paste"),
             ("cmd+f", "client.search"),
             ("cmd+,", "client.settings"),
-            ("cmd+shift+,", "app.diagnostics"),
+            ("shift+cmd+,", "app.diagnostics"),
             ("shift+cmd+p", "client.palette.toggle"),
             ("shift+cmd+]", "client.tab.next"),
             ("shift+cmd+[", "client.tab.previous"),
