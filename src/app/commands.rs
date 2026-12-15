@@ -1052,6 +1052,8 @@ impl Workspace {
             );
         }
         rows.extend([
+            Command::action("app.welcome", G, "Welcome to Rex…", "client.welcome")
+                .keywords("setup onboarding migrate"),
             Command::action("app.about", G, "About Rex Rune", about::ABOUT)
                 .keywords("version build license credits"),
             Command::row("app.help", G, help::command()).keywords("guide docs documentation"),

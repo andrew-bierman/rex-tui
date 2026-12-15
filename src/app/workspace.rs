@@ -84,6 +84,7 @@ pub struct Workspace {
     pub hosts: Vec<HostState>,
     pub active: usize,
     pub terminals: HashMap<(HostId, String), Term>,
+    pub welcome: Option<super::onboarding::Page>,
     pub panel: Option<Panel>,
     pub notices: Vec<Notice>,
     next_notice: u64,
@@ -308,6 +309,7 @@ impl Workspace {
             logo: None,
             images: None,
             options,
+            welcome: (!settings.onboarded).then_some(super::onboarding::Page::Welcome),
             settings,
             settings_path: path,
             #[cfg(test)]
@@ -434,7 +436,10 @@ impl Workspace {
         this
     }
 
-    fn start_hosts(&mut self) {
+    pub(super) fn start_hosts(&mut self) {
+        if self.welcome.is_some() {
+            return;
+        }
         let Some(explicit) = self.pending_host_start.take() else {
             return;
         };
@@ -894,6 +899,9 @@ impl Workspace {
     }
 
     pub fn effective_keymap(&self) -> &rex_rune::keymap::Resolved {
+        if !self.hosts_started() {
+            return &self.local_keymap;
+        }
         self.hosts[self.active]
             .model
             .keymap
@@ -904,6 +912,9 @@ impl Workspace {
     }
 
     pub fn keymap_snapshot(&self) -> Option<&rex_rune::connection::keymap::Snapshot> {
+        if !self.hosts_started() {
+            return None;
+        }
         self.model()
             .keymap
             .as_deref()
