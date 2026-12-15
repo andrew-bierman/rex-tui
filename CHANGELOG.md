@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Welcome to Rex** guides new users through appearance, integrations, migration and shortcuts before connecting. Reopen it from Commands. Existing settings skip the tour.
+
+- **Developer settings in Rex Rune (M5.1).** Inspect the local Rex CLI path, version, API revision, commit and SHA-256, and copy individual values or the active host’s local socket. Developer Mode adds the executable size. Under Executable → Change, choose a trusted absolute path for Developer and Integrations or leave it blank to search PATH, the user bin directory and bundled helpers. The version check disables autostart.
+
+- **Diagnostics dialog (M5.2).** Open Diagnostics from Commands or press Ctrl Shift , (Shift Command , on macOS). Browse six sections and toggle the inspector, which overlays the page in narrow windows. This first version shows basic local and cached details. Detailed reports, the API console and network recording are still to come.
+
 - **Terminal theme previews and appearance pairing (M2.9, M3.6).** Browse built-in and local themes by colour in Settings → Terminal → Colours, including Catppuccin Latte and Mocha. Choose separate Light and Dark themes or inherit the default. The compact switcher edits the active appearance when a pair is configured.
 
 - **Rearrange running panes from their headers (M4.2).** Drop a pane on another pane's center to swap them, or at its edge to move beside it. Balance splits sets each split to 50%. Configured directional resize steps a border by five percentage points by default. Move pane to new tab shows its availability in Commands and Settings → Shortcuts. [Scope and verification](docs/parity-2026-11/M4.2-layout-verbs.md).

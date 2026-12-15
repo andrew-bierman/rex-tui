@@ -1026,6 +1026,13 @@ impl Workspace {
             .keywords("keys keyboard bindings keymap rebind record"),
             Command::action("app.settings", G, "Settings…", "client.settings")
                 .keywords("preferences options"),
+            Command::action(
+                super::diagnostics::ACTION,
+                G,
+                "Diagnostics…",
+                super::diagnostics::ACTION,
+            )
+            .keywords("inspector"),
             Command::new("app.downloads", G, "Downloads", Intent::Downloads)
                 .keywords("files transfers progress saved"),
             Command::new(
@@ -1052,6 +1059,8 @@ impl Workspace {
             );
         }
         rows.extend([
+            Command::action("app.welcome", G, "Welcome to Rex…", "client.welcome")
+                .keywords("setup onboarding migrate"),
             Command::action("app.about", G, "About Rex Rune", about::ABOUT)
                 .keywords("version build license credits"),
             Command::row("app.help", G, help::command()).keywords("guide docs documentation"),

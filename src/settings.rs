@@ -217,6 +217,8 @@ impl ActivityView {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Missing on older installations, which have already completed setup.
+    pub onboarded: bool,
     pub hosts: Vec<Host>,
     /// None follows the current hostname rather than persisting a snapshot of it.
     pub client_label: Option<String>,
@@ -244,6 +246,9 @@ pub struct Settings {
     pub activity_view: ActivityView,
     pub updates: UpdatesConfig,
     pub downloads: DownloadsConfig,
+    pub developer_mode: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rex_cli_path: Option<String>,
     /// Passed to `rex skill setup` as `--session-naming`, always explicitly.
     pub agent_session_naming: bool,
     pub chrome_theme: ChromeTheme,
@@ -278,6 +283,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            onboarded: true,
             hosts: vec![Host {
                 label: std::fs::read_to_string("/etc/hostname")
                     .unwrap_or_else(|_| "Local".into())
@@ -309,6 +315,8 @@ impl Default for Settings {
             activity_view: ActivityView::default(),
             updates: UpdatesConfig::default(),
             downloads: DownloadsConfig::default(),
+            developer_mode: false,
+            rex_cli_path: None,
             agent_session_naming: false,
             chrome_theme: ChromeTheme::default(),
             terminal_theme: TerminalThemeChoice::default(),
@@ -343,13 +351,20 @@ impl Settings {
         Ok((settings, path))
     }
     pub fn load(path: &Path) -> Result<Self> {
-        if !path.exists() {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
+        // A new --config path may already have been created as an empty file.
+        if bytes.is_empty() {
             return Ok(Self {
+                onboarded: false,
                 shortcut_file: shortcuts::Shortcuts::load(path),
                 ..Self::default()
             });
         }
-        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)
+        let value: serde_json::Value = serde_json::from_slice(&bytes)
             .with_context(|| format!("Unable to read {}", path.display()))?;
         let mut settings: Self = serde_json::from_value(value.clone())
             .with_context(|| format!("Unable to read {}", path.display()))?;

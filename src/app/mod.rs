@@ -7,6 +7,8 @@ mod activity_list;
 mod bindings;
 mod commands;
 mod compatibility;
+mod developer;
+mod diagnostics;
 mod dialogs;
 mod directory;
 mod discover;
@@ -29,6 +31,7 @@ mod server_page;
 mod sounds;
 pub use notify::notify_restart_failure;
 mod host_key;
+mod onboarding;
 mod pair_device;
 mod pane_header;
 mod pane_moves;
@@ -137,6 +140,9 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             }
         })
         .child(appearance);
+    if let Some(page) = s.welcome {
+        return window.child(onboarding::view(s, page));
+    }
     if !s.hosts_started() {
         return window.child(
             col()
@@ -277,11 +283,14 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
 }
 
 fn on_key(s: &mut Workspace, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if s.welcome.is_some() {
+        return onboarding::key(s, event, tx);
+    }
     s.hosts_started() && input::on_key(s, event, tx)
 }
 
 fn on_ime(s: &mut Workspace, event: &rune::Ime, tx: &mut Tx) -> bool {
-    s.hosts_started() && input::on_ime(s, event, tx)
+    s.welcome.is_some() || s.hosts_started() && input::on_ime(s, event, tx)
 }
 
 fn poll(s: &mut Workspace, _: f64, tx: &mut Tx) -> bool {

@@ -19,6 +19,7 @@ enum Handler {
     Compatibility,
     Palette,
     Settings,
+    Diagnostics,
     Shortcuts,
     Sidebar,
     FullScreen,
@@ -89,6 +90,7 @@ enum Handler {
     ChooseTheme,
     CopyVersion,
     ReportIssue,
+    Welcome,
     About,
     CopyDebug,
 }
@@ -107,6 +109,7 @@ macro_rules! specs {
 specs! {
     "client.palette.toggle" => Palette,
     "client.settings" => Settings,
+    super::diagnostics::ACTION => Diagnostics,
     super::recorder::EDIT => Shortcuts,
     "client.sidebar.toggle" => Sidebar,
     FULL_SCREEN => FullScreen,
@@ -177,6 +180,7 @@ specs! {
     super::commands::CHOOSE_THEME => ChooseTheme,
     super::commands::COPY_VERSION => CopyVersion,
     super::commands::REPORT_ISSUE => ReportIssue,
+    "client.welcome" => Welcome,
     super::about::ABOUT => About,
     super::about::COPY_DEBUG => CopyDebug,
     "client.config.reload" => Compatibility,
@@ -275,8 +279,8 @@ impl Spec {
             Download => Remote::Never(
                 "Only the person at this computer can choose a file to download; nothing a host sends can start one.",
             ),
-            Palette | Settings | Search | SwitchSession | Activity | PairDevice | StopServer
-            | PaneActions | Shortcuts => {
+            Palette | Settings | Diagnostics | Search | SwitchSession | Activity | PairDevice
+            | StopServer | PaneActions | Shortcuts => {
                 Remote::Never("Only the person at this computer can open dialogs and popups.")
             }
             ZoomIn | ZoomOut | ZoomReset => Remote::Never(
@@ -326,7 +330,9 @@ impl Spec {
             CopyVersion | CopyDebug => {
                 Remote::Never("Remote actions cannot change this computer's clipboard.")
             }
-            About => Remote::Never("Only the person at this computer can open dialogs and popups."),
+            Welcome | About => {
+                Remote::Never("Only the person at this computer can open dialogs and popups.")
+            }
         }
     }
     /// An action only this person's own key or click may run: a returned client action must
@@ -335,8 +341,10 @@ impl Spec {
         matches!(
             self.handler,
             Handler::Download
+                | Handler::Welcome
                 | Handler::InsertPath
                 | Handler::GoToDirectory
+                | Handler::Diagnostics
                 | Handler::PairDevice
                 | Handler::StopServer
         )
@@ -386,6 +394,7 @@ impl Spec {
             Handler::Compatibility => super::compatibility::title(self.name),
             Handler::Palette => "Commands",
             Handler::Settings => "Settings",
+            Handler::Diagnostics => "Diagnostics",
             Handler::Shortcuts => "Change shortcuts",
             Handler::Sidebar => "Toggle sidebar",
             Handler::FullScreen => "Toggle full screen",
@@ -456,6 +465,7 @@ impl Spec {
             Handler::ChooseTheme => "Change terminal theme",
             Handler::CopyVersion => "Copy version info",
             Handler::ReportIssue => "Report an issue",
+            Handler::Welcome => "Welcome to Rex…",
             Handler::About => "About Rex Rune",
             Handler::CopyDebug => "Copy debug info",
         }
@@ -465,6 +475,7 @@ impl Spec {
             Handler::Compatibility => super::compatibility::category(self.name),
             Handler::Palette
             | Handler::Settings
+            | Handler::Diagnostics
             | Handler::PairDevice
             | Handler::StopServer
             | Handler::Sidebar
@@ -479,6 +490,7 @@ impl Spec {
             | Handler::ChooseTheme
             | Handler::CopyVersion
             | Handler::ReportIssue
+            | Handler::Welcome
             | Handler::About
             | Handler::CopyDebug
             | Handler::Shortcuts => "Interface",
@@ -657,6 +669,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::Compatibility => super::compatibility::run(s, name, args, tx),
         Handler::Palette => s.picker(false),
         Handler::Settings => s.perform(Intent::Settings, tx),
+        Handler::Diagnostics => super::diagnostics::open(s),
         Handler::Shortcuts => s.open_shortcuts(tx),
         Handler::Sidebar => s.perform(Intent::Sidebar, tx),
         Handler::PaneHeaders => s.toggle_pane_headers(),
@@ -837,6 +850,10 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::ChooseTheme => s.perform(Intent::ChooseTheme, tx),
         Handler::CopyVersion => s.copy_version_info(tx),
         Handler::CopyDebug => s.copy_debug_info(tx),
+        Handler::Welcome => {
+            s.close_panel(tx);
+            s.welcome = Some(super::onboarding::Page::Welcome);
+        }
         Handler::About => s.perform(Intent::About, tx),
         Handler::ReportIssue => s.open_link(super::commands::issue_url()),
         Handler::SendKey => {

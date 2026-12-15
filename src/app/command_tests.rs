@@ -114,8 +114,10 @@ const IDS: &[&str] = &[
     "view.font.reset",
     "app.shortcuts",
     "app.settings",
+    "app.diagnostics",
     "app.downloads",
     "app.check_updates",
+    "app.welcome",
     "app.about",
     "app.help",
     "app.report_issue",
@@ -450,6 +452,7 @@ fn hints_are_the_effective_bindings() {
         ("view.zoom.out", "Ctrl -"),
         ("view.zoom.reset", "Ctrl 0"),
         ("app.settings", "Ctrl ,"),
+        ("app.diagnostics", "Ctrl Shift ,"),
         ("history.back", "Mouse Back"),
         // Unbound by default.
         ("session.next", ""),
@@ -1007,4 +1010,17 @@ fn the_list_shows_about_twenty_rows_and_scrolls_to_the_rest() {
         "the seven close rows need no scrolling: {short:?}"
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn welcome_reopens_locally_from_commands() {
+    let (mut ws, first, second) = fixture();
+    choose(&mut ws, "app.welcome");
+    assert!(ws.panel.is_none());
+    let mut rt = runtime_at(ws, (640., 480.));
+    rt.on_key = Some(crate::app::on_key);
+    assert!(has(&rt, "welcome-skip"));
+    click(&mut rt, "welcome-skip");
+    assert!(rt.state.welcome.is_none());
+    assert!(creates(&first).is_empty() && creates(&second).is_empty());
 }
