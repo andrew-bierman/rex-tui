@@ -161,6 +161,10 @@ fn relaunch(ws: &Workspace) -> Workspace {
         "--endpoint",
         "unix:///nonexistent/rex-test.sock",
     ]);
+    relaunch_with_options(ws, options)
+}
+
+fn relaunch_with_options(ws: &Workspace, options: Options) -> Workspace {
     let settings = Settings::load(&ws.settings_path).unwrap();
     let handle = rune::App::new(AppSpec::new("Rex", (1024., 700.), placeholder, view)).handle();
     Workspace::new(options, settings, ws.settings_path.clone(), handle, None)

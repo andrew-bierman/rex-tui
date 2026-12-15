@@ -41,7 +41,8 @@ paths so the whole dependency graph sees a single `rune`. Nothing outside the ve
 
 - `El::on_key_preview` lets the app view's root observe presses and releases ahead of
   Rune focus and editing. Welcome uses it to keep a held key local across dismissal,
-  including when Rune activates the focused button.
+  including focused button activation and clipboard shortcuts from native events without
+  physical key codes. `Runtime::logical_key_input` exposes that input path to headless tests.
 
 Rex runs in a borderless window and draws its own chrome: resize bands, a drag region and
 the window manager's menu on right-click. It has no minimize or maximize buttons;

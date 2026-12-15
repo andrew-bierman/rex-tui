@@ -166,12 +166,10 @@ impl<S: 'static> Runtime<S> {
                 if key.edit_command() == Some('v') && self.accepts_paste() {
                     // Capture the target in event order, before another queued click can
                     // change focus. An empty/image clipboard still consumes the command.
-                    let mut one = Tx { physical_key: code, key_base: base, alt_keys: alt, key_repeat: repeat,
-                        focused: self.focused_key(), by_keys: true, ..self.transaction() };
-                    let took = self.preview_key(&key, true, &mut one);
+                    let mut one = Tx { physical_key: code, key_base: base, alt_keys: alt, ..self.transaction() };
+                    let took = self.route_paste_key(&key, repeat, &mut one);
                     fold_live(&mut live, took, &one);
                     merge(tx, one);
-                    if !took { self.paste_request = Some(self.paste_target()); }
                     took
                 } else {
                     let mut one = Tx { physical_key: code, key_base: base, alt_keys: alt, ..self.transaction() };

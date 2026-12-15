@@ -273,13 +273,32 @@ impl<S: 'static> Runtime<S> {
         self.dismiss_help();
         // Escape during a drag cancels it and goes no further.
         if ev.key == crate::Key::Escape && self.cancel_drag() { return; }
-        self.queue.push(Action::Key { ev, repeat: false, stage });
+        self.queue.push(Action::Key { ev, repeat: false, stage, native: false });
     }
 
     /// Queue an auto-repeat of a held key, as the OS sends after the first press. Handlers see
     /// `Tx::key_repeat` true for it.
     pub fn repeat_key(&mut self, ev: KeyEvent) {
-        self.queue.push(Action::Key { ev, repeat: true, stage: false });
+        self.queue.push(Action::Key { ev, repeat: true, stage: false, native: false });
+    }
+
+    /// Queue a native key press with no physical code, including clipboard shortcuts.
+    /// Headless drivers can use this to exercise the same path as a native window.
+    pub fn logical_key_input(&mut self, ev: KeyEvent, repeat: bool) {
+        if !repeat {
+            self.dismiss_help();
+            if ev.key == crate::Key::Escape && self.cancel_drag() { return; }
+        }
+        self.queue.push(Action::Key { ev, repeat, stage: false, native: true });
+    }
+
+    pub(super) fn route_paste_key(&mut self, ev: &KeyEvent, repeat: bool, tx: &mut Tx) -> bool {
+        tx.focused = self.focused_key();
+        tx.by_keys = true;
+        tx.key_repeat = repeat;
+        let took = self.preview_key(ev, true, tx);
+        if !took { self.paste_request = Some(self.paste_target()); }
+        took
     }
 
     pub fn ime(&mut self, ev: Ime) {

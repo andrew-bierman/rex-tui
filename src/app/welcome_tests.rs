@@ -1,11 +1,12 @@
 use super::{
     bindings_integration_tests::key as physical_key, click, ctrl_shift, focused, has,
-    live_terminal, pane_verb_tests::rect, press, relaunch, remote_tests, runtime, tabbed_workspace,
-    workspace,
+    live_terminal, pane_verb_tests::rect, press, relaunch, relaunch_with_options, remote_tests,
+    runtime, tabbed_workspace, workspace, workspace_hosts,
 };
 use crate::app::{on_ime, on_key, onboarding::Page, workspace::Workspace};
+use clap::Parser;
 use rex_rune::{
-    connection::{Command, HostCommand},
+    connection::{Command, HostCommand, Options},
     settings::Settings,
 };
 use rune::{Ime, Key, KeyEvent, Mods, PhysicalKeyCode as Code, Runtime};
@@ -73,21 +74,44 @@ fn welcome_first_run_dismissals_persist_and_start_hosts_once() {
 
 #[test]
 fn welcome_appearance_save_and_early_exit_leave_it_pending() {
-    let owner = workspace();
-    let mut rt = welcome_runtime(relaunch(&owner));
+    let mut owner = workspace_hosts(2);
+    let first_fixture_endpoint = owner.settings.hosts[0].endpoint.clone();
+    let remembered = owner.settings.hosts[1].endpoint.clone();
+    owner.settings.hosts[0].endpoint = rex_rune::transport::local_endpoint();
+    owner.settings.last_host = Some(remembered.clone());
+    owner.settings.onboarded = false;
+    owner.settings.save(&owner.settings_path).unwrap();
+    let launch = || relaunch_with_options(&owner, Options::parse_from(["rex-rune"]));
+    let saved = || Settings::load(&owner.settings_path).unwrap();
+    let mut rt = welcome_runtime(launch());
+    assert_eq!(rt.state.active, 1);
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.welcome, Some(Page::Appearance));
     click(&mut rt, "welcome-tabs");
     assert!(rt.state.settings.vertical_tabs);
+    assert_eq!(rt.state.active, 1);
+    assert_eq!(saved().last_host.as_deref(), Some(remembered.as_str()));
     click(&mut rt, "welcome-back");
     assert_eq!(rt.state.welcome, Some(Page::Welcome));
     assert!(rt.state.hosts.is_empty());
     drop(rt);
 
-    let again = relaunch(&owner);
+    let mut again = launch();
     assert_eq!(again.welcome, Some(Page::Welcome));
+    assert_eq!(again.active, 1);
     assert!(again.settings.vertical_tabs);
     assert!(!again.settings.onboarded);
+
+    // Dismissal starts the workers. Keep connections on fixture endpoints even when
+    // the machine running this test has a live server at its default address.
+    again.settings.hosts[0].endpoint = first_fixture_endpoint;
+    let mut rt = welcome_runtime(again);
+    click(&mut rt, "welcome-skip");
+    assert!(rt.state.hosts_started());
+    assert_eq!(rt.state.active, 1);
+    let completed = saved();
+    assert!(completed.onboarded);
+    assert_eq!(completed.last_host.as_deref(), Some(remembered.as_str()));
 }
 
 #[test]
@@ -174,6 +198,15 @@ fn welcome_reopen_is_local_and_isolates_the_active_workspace() {
     open_commands_guide(&mut rt);
 
     assert!(!has(&rt, "pane:block:c"));
+    for focused in [false, true] {
+        rt.window_focus(focused);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.window_focused, focused);
+        assert!(
+            host_outbox.is_empty(),
+            "the guide hides all claimable panes"
+        );
+    }
     rt.pointer_down(pane_point.0, pane_point.1);
     rt.pointer_up(pane_point.0, pane_point.1);
     rt.frame(1. / 60.);
@@ -219,6 +252,16 @@ fn welcome_reopen_is_local_and_isolates_the_active_workspace() {
         pty_outbox.is_empty(),
         "no keyboard, mouse or IME terminal input"
     );
+
+    for focused in [false, true] {
+        rt.window_focus(focused);
+        rt.frame(1. / 60.);
+    }
+    assert!(matches!(
+        host_outbox.try_recv().unwrap(),
+        HostCommand::Claim { session, blocks } if session == "s" && blocks == ["block:b", "block:c"]
+    ));
+    assert!(host_outbox.is_empty());
 }
 
 #[test]
@@ -277,6 +320,44 @@ fn welcome_held_text_cannot_repeat_into_a_focused_commands_field() {
     native_key(&mut rt, Code::KeyB, key.clone(), false, false);
     native_key(&mut rt, Code::KeyB, key, true, false);
     assert_eq!(rt.state.panel.as_ref().unwrap().inputs[0].text, "b");
+}
+
+#[test]
+fn welcome_held_logical_paste_cannot_read_into_a_focused_commands_field() {
+    let (ws, _) = tabbed_workspace("single");
+    let mut rt = welcome_runtime(ws);
+    let paste = KeyEvent {
+        key: Key::Command('v'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    open_commands_guide(&mut rt);
+    rt.logical_key_input(paste.clone(), false);
+    rt.frame(1. / 60.);
+    click(&mut rt, "welcome-skip");
+    open_commands(&mut rt);
+
+    rt.logical_key_input(paste.clone(), true);
+    rt.frame(1. / 60.);
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("clipboard text");
+    rt.use_clipboard(&clipboard);
+    // A queued clipboard request would still be pending and flush into this field.
+    rt.frame(1. / 60.);
+    rt.frame(1. / 60.);
+    assert!(rt.state.panel.as_ref().unwrap().inputs[0].text.is_empty());
+
+    assert!(rt.key_up(paste.clone()));
+    rt.frame(1. / 60.);
+    rt.logical_key_input(paste, false);
+    rt.frame(1. / 60.);
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state.panel.as_ref().unwrap().inputs[0].text,
+        "clipboard text"
+    );
 }
 
 #[test]

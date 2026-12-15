@@ -800,7 +800,7 @@ impl Workspace {
     /// do: once per pane while this window has focus, and again each time it comes forward.
     /// Another client taking a pane back is left alone until then (or until input here).
     pub fn claim_visible(&mut self) {
-        if !self.window_focused {
+        if !self.window_focused || self.welcome.is_some() {
             return;
         }
         let model = &self.hosts[self.active].model;
