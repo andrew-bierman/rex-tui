@@ -139,7 +139,12 @@ fn diagnostics_comma_defaults_open_from_a_disconnected_normal_workspace() {
 
 #[test]
 fn diagnostics_commands_and_shortcuts_show_effective_bindings() {
+    use rex_rune::settings::shortcuts::Shortcuts;
     let mut rt = runtime(workspace());
+    let path = rt.state.settings_path.clone();
+    rt.state.settings.save(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let modified = path.metadata().unwrap().modified().unwrap();
     for (overrides, hint, caps) in [
         (json!([]), "Ctrl Shift ,", Some(vec!["Ctrl", "Shift", ","])),
         (
@@ -152,11 +157,12 @@ fn diagnostics_commands_and_shortcuts_show_effective_bindings() {
         ),
         (json!([{"keys": "ctrl+shift+,", "action": null}]), "", None),
     ] {
-        rt.update(|ws, _| {
-            ws.settings.shortcut_file.overrides = Overrides::parse(&overrides);
-            ws.local_keymap = actions::resolve(&ws.settings.shortcut_file.overrides);
-            ws.keymap_generation += 1;
-        });
+        std::fs::write(
+            Shortcuts::path(&path),
+            serde_json::to_vec(&overrides).unwrap(),
+        )
+        .unwrap();
+        rt.update(|ws, _| ws.reload_shortcuts());
         let row = rt
             .state
             .shortcut_rows()
@@ -184,6 +190,8 @@ fn diagnostics_commands_and_shortcuts_show_effective_bindings() {
             press(&mut rt, Key::Escape);
         }
     }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
 }
 
 #[test]
