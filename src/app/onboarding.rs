@@ -192,7 +192,9 @@ fn migration(s: &Workspace, selected: Option<usize>) -> El {
             move |s, _| s.welcome = Some(Page::Migration(Some(i))),
         ));
     }
+    // Reserve the selection details so the footer never slides across Copy Prompt.
     let body = col()
+        .min_h(154.)
         .gap(14.)
         .child(note(
             "Choose an agent to copy a migration prompt, or continue to skip.",
@@ -201,7 +203,10 @@ fn migration(s: &Workspace, selected: Option<usize>) -> El {
     let Some(i) = selected else {
         return body;
     };
-    let found = matches!(&s.integrations.status,AgentStatus::Ready(items) if items.iter().any(|h|h.id==AGENTS[i].0 && h.detected));
+    let found = matches!(
+        &s.integrations.status,
+        AgentStatus::Ready(items) if items.iter().any(|h| h.id == AGENTS[i].0 && h.detected)
+    );
     body.child(note(if found {
         "Paste the prompt into your agent conversation."
     } else {

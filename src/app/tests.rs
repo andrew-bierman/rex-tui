@@ -5923,3 +5923,36 @@ fn welcome_preserves_legacy_preferences() {
     assert!(saved.onboarded);
     assert_eq!(saved.ui_scale, 1.1);
 }
+
+#[test]
+fn welcome_draws_each_step_at_minimum_size() {
+    let Some(mut camera) = pane_verb_tests::Camera::new() else {
+        return;
+    };
+    let owner = workspace();
+    let fonts = super::fonts::load("IBM Plex Mono", &[]);
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let mut rt = Runtime::with_text(
+        relaunch(&owner),
+        view,
+        (640., 480.),
+        Env::new(true, 1.),
+        rune::text::TextSystem::new(fonts.files, fonts.families),
+    );
+    rt.on_key = Some(super::on_key);
+    for step in ["start", "appearance", "integrations", "migration", "finish"] {
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        if step == "migration" {
+            click(&mut rt, "welcome-agent-1");
+            let copy = pane_verb_tests::rect(&rt, "welcome-copy");
+            let next = pane_verb_tests::rect(&rt, "welcome-next");
+            assert!(copy[1] + copy[3] <= next[1]);
+        }
+        camera.snap(&mut rt, &format!("welcome-{step}"));
+        assert!(rt.state.hosts.is_empty());
+        click(&mut rt, "welcome-next");
+    }
+    assert!(rt.state.welcome.is_none());
+}
