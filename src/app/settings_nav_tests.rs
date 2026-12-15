@@ -117,16 +117,20 @@ fn the_sidebar_lists_the_sections_in_groups_behind_their_tiles() {
             "notifications",
             "hosts",
             "updates",
-            "about"
+            "about",
+            "developer"
         ]
     );
-    // Four groups: Server; Interface; terminal/host preferences; app information.
+    // Developer has its own group after app information.
     let gaps: Vec<f32> = rows
         .windows(2)
         .map(|pair| pair[1].rect[1] - (pair[0].rect[1] + pair[0].rect[3]))
         .collect();
     for (index, gap) in gaps.iter().enumerate() {
-        let wide = matches!(keys[index + 1], "interface" | "terminal" | "updates");
+        let wide = matches!(
+            keys[index + 1],
+            "interface" | "terminal" | "updates" | "developer"
+        );
         assert_eq!(
             *gap > 10.,
             wide,
@@ -317,6 +321,7 @@ fn search_reads_the_rows_the_pages_are_built_from() {
     click(&mut rt, "settings-search");
     // A row from each kind of page: a section's, another module's, a sub-page's.
     for (query, label, place) in [
+        ("developer mode", "Developer Mode", "Developer"),
         ("font size", "Font size", "Terminal"),
         ("zoom", "Interface zoom", "Interface"),
         ("toolbar", "Toolbar visibility", "Interface"),
@@ -634,6 +639,7 @@ fn settings_navigation_draws_at_normal_and_minimum_size() {
             "found",
             "empty",
             "about",
+            "developer",
             "shortcuts",
         ] {
             match capture {
@@ -654,6 +660,12 @@ fn settings_navigation_draws_at_normal_and_minimum_size() {
                 "about" => {
                     press(&mut rt, Key::Escape);
                     click(&mut rt, "settings-section:about");
+                }
+                "developer" => {
+                    rt.update(|s, _| {
+                        s.developer = crate::app::developer::Report::fixture();
+                        s.navigate(SettingsSection::Developer);
+                    });
                 }
                 "shortcuts" => {
                     click(&mut rt, "settings-section:shortcuts");
@@ -704,4 +716,58 @@ fn settings_navigation_draws_at_normal_and_minimum_size() {
         }
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
+}
+
+#[test]
+fn developer_shows_missing_cli_and_copies_only_local_fields() {
+    let mut rt = settings(2, (1024., 700.));
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    click(&mut rt, "settings-section:developer");
+    settle(&mut rt);
+    assert_eq!(title(&rt), "Developer");
+    assert!(
+        element_text(&rt, "settings-scroll:developer")
+            .join("")
+            .contains("Rex CLI not found")
+    );
+    assert!(!has(&rt, "developer-version"));
+    rt.update(|s, _| {
+        s.developer = crate::app::developer::Report::fixture();
+        s.settings.hosts[1].endpoint = "https://u:secret@example.org/?token=private".into();
+    });
+    settle(&mut rt);
+    assert!(!has(&rt, "developer-size"));
+    click(&mut rt, "developer-mode");
+    settle(&mut rt);
+    assert!(has(&rt, "developer-size"));
+    assert!(relaunch(&rt.state).settings.developer_mode);
+    for (key, value) in [
+        ("developer-path", "/opt/test rex"),
+        ("developer-version", "v1.2.3"),
+        ("developer-commit", "abcd123"),
+        ("developer-revision", "13"),
+        ("developer-size", "123 bytes"),
+        ("developer-hash", &"a".repeat(64)),
+        ("developer-endpoint", "unix:///nonexistent/rex-test.sock"),
+    ] {
+        rt.update(|_, tx| tx.scroll_center(key));
+        settle(&mut rt);
+        click(&mut rt, key);
+        assert_eq!(clipboard.text().as_ref().map(|v| v.as_str()), Some(value));
+    }
+    rt.update(|s, _| s.active = 1);
+    settle(&mut rt);
+    assert!(!has(&rt, "developer-endpoint"));
+    let words = element_text(&rt, "settings-scroll:developer").join("");
+    assert!(!words.contains("secret") && !words.contains("private"));
+    let mut ws = workspace();
+    let path = ws.test_folder.as_ref().unwrap().join("custom rex");
+    let path = path.to_str().unwrap();
+    assert!(ws.rex_path_error("relative").is_some());
+    assert!(ws.rex_path_error(path).is_none());
+    ws.set_rex_path(path);
+    assert_eq!(relaunch(&ws).settings.rex_cli_path.as_deref(), Some(path));
+    ws.set_rex_path("");
+    assert!(relaunch(&ws).settings.rex_cli_path.is_none());
 }

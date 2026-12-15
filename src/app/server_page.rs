@@ -200,7 +200,7 @@ fn absent<T>(answer: &Answer<T>, connected: bool) -> &'static str {
 
 /// Stacked values leave room for long addresses at 640 pt. Search indexes the actual label,
 /// not the host's private values. The whole value remains selectable and in its tooltip.
-fn fact(label: &str, value: impl Into<String>, control: Option<El>) -> El {
+pub(super) fn fact(label: &str, value: impl Into<String>, control: Option<El>) -> El {
     let value = value.into();
     let words = col()
         .grow(1.)

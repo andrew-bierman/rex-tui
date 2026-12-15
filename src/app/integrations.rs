@@ -281,33 +281,15 @@ impl Default for Integrations {
     }
 }
 
-fn local_rex() -> Option<std::path::PathBuf> {
-    rex_rune::platform::tools::off_path("rex")
-}
-
-fn rex_output(program: &std::ffi::OsStr, args: &[String]) -> std::io::Result<std::process::Output> {
-    std::process::Command::new(program)
+/// Run the same executable that Developer inspects. An override never falls back.
+fn run_rex(args: &[String], path: Option<&str>) -> Result<String, String> {
+    let program = super::developer::resolve(path)
+        .ok_or("Rex CLI not found. Check the executable path in Settings → Developer.")?;
+    let output = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
-}
-
-/// Run `rex` with `args` and return its standard output, or words for the user.
-fn run_rex(args: &[String]) -> Result<String, String> {
-    let output = match rex_output(std::ffi::OsStr::new("rex"), args) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match local_rex() {
-            Some(path) => rex_output(path.as_os_str(), args),
-            None => Err(error),
-        },
-        result => result,
-    }
-    .map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            "The rex command isn't installed on this machine (or isn't on PATH or in the user bin directory), so agents can't be set up from here.".to_owned()
-        } else {
-            format!("Couldn't run rex: {error}")
-        }
-    })?;
+        .map_err(|error| format!("Couldn't run rex: {error}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -338,10 +320,11 @@ impl Workspace {
             return;
         }
         let handle = self.handle.clone();
+        let path = self.settings.rex_cli_path.clone();
         let _ = std::thread::Builder::new()
             .name("rex-skill".into())
             .spawn(move || {
-                let result = run_rex(&args);
+                let result = run_rex(&args, path.as_deref());
                 handle.update(move |s, tx| done(s, result, tx));
             });
     }

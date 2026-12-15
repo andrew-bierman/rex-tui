@@ -14,6 +14,19 @@ pub mod selection;
 
 /// Whether a Unix sound player can be run. Windows has no sound player backend yet.
 pub fn sound_player_executable(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = path;
+        false
+    }
+    #[cfg(unix)]
+    {
+        executable(path)
+    }
+}
+
+/// CLI selection skips directories and non-executable PATH entries.
+pub fn executable(path: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -22,8 +35,10 @@ pub fn sound_player_executable(path: &std::path::Path) -> bool {
     }
     #[cfg(windows)]
     {
-        let _ = path;
-        false
+        path.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
     }
 }
 
@@ -40,6 +55,34 @@ pub fn restart(binary: std::path::PathBuf, args: &[std::ffi::OsString]) -> anyho
         anyhow::anyhow!(
             "Restart after an update is not available on Windows; restart the client manually"
         )
+    }
+}
+
+/// A private executable fixture, never the installed CLI.
+#[cfg(test)]
+pub fn fake_rex(path: &std::path::Path, reply: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(
+            path,
+            format!(
+                r#"#!/bin/sh
+[ "$*" = "--autostart=false version --json" ] || exit 1
+[ -z "$REX_SERVER" ] || exit 2
+echo 'private diagnostic' >&2
+echo '{reply}'
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        true
+    }
+    #[cfg(windows)]
+    {
+        let _ = (path, reply);
+        false
     }
 }
 

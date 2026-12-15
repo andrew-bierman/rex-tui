@@ -246,6 +246,9 @@ pub struct Settings {
     pub activity_view: ActivityView,
     pub updates: UpdatesConfig,
     pub downloads: DownloadsConfig,
+    pub developer_mode: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rex_cli_path: Option<String>,
     /// Passed to `rex skill setup` as `--session-naming`, always explicitly.
     pub agent_session_naming: bool,
     pub chrome_theme: ChromeTheme,
@@ -312,6 +315,8 @@ impl Default for Settings {
             activity_view: ActivityView::default(),
             updates: UpdatesConfig::default(),
             downloads: DownloadsConfig::default(),
+            developer_mode: false,
+            rex_cli_path: None,
             agent_session_naming: false,
             chrome_theme: ChromeTheme::default(),
             terminal_theme: TerminalThemeChoice::default(),

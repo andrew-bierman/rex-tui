@@ -195,6 +195,7 @@ pub struct Workspace {
     pub notified_tabs: std::collections::HashSet<super::notify::NoteTarget>,
     #[cfg(test)]
     pub notification_outbox: super::notify::Outbox,
+    pub developer: super::developer::Report,
     pub integrations: super::integrations::Integrations,
     pub ssh_setup: super::ssh_setup::Setup,
     pub(super) ssh_install: Option<super::ssh_install::Install>,
@@ -387,6 +388,7 @@ impl Workspace {
             notified_tabs: Default::default(),
             #[cfg(test)]
             notification_outbox: Default::default(),
+            developer: Default::default(),
             integrations: Default::default(),
             ssh_setup: Default::default(),
             ssh_install: None,
@@ -2291,6 +2293,9 @@ impl Workspace {
         self.settings_nav.sub = None;
         self.settings_section = section;
         self.recorder = None;
+        if section == SettingsSection::Developer {
+            self.check_rex_cli();
+        }
         if section == SettingsSection::Notifications {
             self.notification_command(super::notify::Command::Check);
             self.sound_request(super::sounds::Request::Check);
@@ -2485,6 +2490,8 @@ impl Workspace {
                         .chars()
                         .any(|c| c.is_whitespace() || c.is_control())
                         .then(|| "Enter one shell name or path, without arguments.".to_owned())
+                } else if let Form::RexPath = form {
+                    self.rex_path_error(&values[0]).map(str::to_owned)
                 } else if let Form::DownloadFolder = form {
                     // Empty goes back to the system's Downloads folder.
                     super::downloads::folder_error(&values[0]).map(str::to_owned)
@@ -2540,6 +2547,7 @@ impl Workspace {
                             (!values[0].is_empty()).then(|| values[0].clone());
                         self.save();
                     }
+                    Form::RexPath => self.set_rex_path(&values[0]),
                     Form::DownloadFolder => self.set_download_folder(&values[0]),
                     Form::RenameSession(None) => self.request("session.set_label", json!({"label":values[0]})),
                     Form::RenameSession(Some(session)) => {

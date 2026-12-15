@@ -320,6 +320,7 @@ pub enum Form {
     ClientLabel,
     /// A host's default shell for new terminals.
     HostShell(usize),
+    RexPath,
     /// Where downloads are saved: `downloads.directory`.
     DownloadFolder,
     /// `None`: the selected session (Commands); `Some`: a sidebar row's session.
@@ -357,9 +358,10 @@ pub enum SettingsSection {
     Shortcuts,
     Updates,
     About,
+    Developer,
 }
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 9] = [
+    pub const ALL: [SettingsSection; 10] = [
         SettingsSection::Server,
         SettingsSection::Interface,
         SettingsSection::Terminal,
@@ -369,6 +371,7 @@ impl SettingsSection {
         SettingsSection::Hosts,
         SettingsSection::Updates,
         SettingsSection::About,
+        SettingsSection::Developer,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -381,6 +384,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => "Shortcuts",
             SettingsSection::Updates => "Updates",
             SettingsSection::About => "About",
+            SettingsSection::Developer => "Developer",
         }
     }
     pub fn key(self) -> &'static str {
@@ -394,6 +398,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => "shortcuts",
             SettingsSection::Updates => "updates",
             SettingsSection::About => "about",
+            SettingsSection::Developer => "developer",
         }
     }
 }

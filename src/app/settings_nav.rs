@@ -85,6 +85,7 @@ fn keywords(page: Page) -> &'static str {
             SettingsSection::Hosts => "servers ssh tailscale tailnet endpoint remote control",
             SettingsSection::Updates => "upgrade version release",
             SettingsSection::About => "version build license licence credits",
+            SettingsSection::Developer => "rex cli binary path version checksum sha256 local api",
         },
     }
 }

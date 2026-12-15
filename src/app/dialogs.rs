@@ -137,6 +137,14 @@ fn form(s: &Workspace, form: &Form) -> El {
                 .wrap(),
         );
     }
+    if let Form::RexPath = form {
+        body = body.child(
+            text("Choose a trusted executable. Developer runs it to check its version and Integrations uses it for agent setup. Leave blank for automatic detection.")
+                .font(ui(12.))
+                .color(rgb(muted()))
+                .wrap(),
+        );
+    }
     if let Form::DownloadFolder = form {
         body = body.child(
             text("Where Download file… saves. Empty uses the system's Downloads folder. The folder must exist; nothing is overwritten.")

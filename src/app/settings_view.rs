@@ -655,6 +655,7 @@ pub(super) fn body(s: &Workspace, page: super::settings_nav::Page) -> El {
         SettingsSection::Shortcuts => super::shortcuts_page::page(s),
         SettingsSection::Updates => super::updates::section(s),
         SettingsSection::About => super::about::section(s),
+        SettingsSection::Developer => super::developer::section(s),
     }
 }
 
