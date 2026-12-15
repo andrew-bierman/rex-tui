@@ -129,6 +129,24 @@ async def run_terminal(frontend, root, port, sessions, context, env):
         await asyncio.to_thread(exercise_conpty, frontend, root, profile, sessions, env)
 
 
+@contextmanager
+def smoke_directory():
+    temp = tempfile.TemporaryDirectory(prefix="rex-tui-windows-")
+    try:
+        yield Path(temp.name)
+    finally:
+        # ConPTY helpers can briefly retain the disposable server's working directory.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                temp.cleanup()
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (5, 32) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installer", type=Path)
@@ -136,8 +154,7 @@ def main():
     parser.add_argument("rex", type=Path)
     parser.add_argument("--openssl", default="openssl")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="rex-tui-windows-") as temp:
-        root = Path(temp)
+    with smoke_directory() as root:
         env = {key: value for key, value in os.environ.items() if not key.startswith(("REX_", "HERDR_"))}
         for name in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME", "XDG_CONFIG_HOME",
                      "XDG_STATE_HOME", "XDG_CACHE_HOME"):
