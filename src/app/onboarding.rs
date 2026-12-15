@@ -3,12 +3,17 @@ use super::{
     integrations::{AGENTS, AgentStatus, Installed},
     keycaps,
     notify::{Command, Service},
+    platform::keys,
     theme::*,
-    widgets::{Pill, app_logo, pill},
-    workspace::Workspace,
+    themes_view::swatch,
+    widgets::{Pill, app_logo, glyph, pill},
+    workspace::{ThemeSlot, Workspace},
 };
-use rex_rune::settings::{ChromeTheme, TerminalThemeChoice};
-use rune::{El, Key, KeyEvent, Tx, col, row, text};
+use rex_rune::{
+    settings::{ChromeTheme, TerminalThemeChoice},
+    terminal_theme::ThemeInfo,
+};
+use rune::{Cursor, El, Key, KeyEvent, Tx, col, el, row, text};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
@@ -73,10 +78,114 @@ fn note(label: impl Into<String>) -> El {
     text(label.into()).font(ui(14.)).color(rgb(muted())).wrap()
 }
 
+fn theme_card(s: &Workspace, theme: &ThemeInfo) -> El {
+    let choice = theme.choice.clone();
+    let selected = s.settings.terminal_theme == choice;
+    let preview = s.theme_preview(theme);
+    let key = format!("welcome-theme:{}", String::from(choice.clone()));
+    let (fill, ring) = selection(false);
+    let select = move |s: &mut Workspace, _: &mut Tx| {
+        if let Err(error) = s.apply_theme_slot(ThemeSlot::Default, Some(choice.clone())) {
+            s.notify(error.to_string());
+        }
+    };
+    let mut card = col()
+        .key(key)
+        .role("button")
+        .label(theme.name.clone())
+        .checked(selected)
+        .padding(4.)
+        .gap(5.)
+        .radius(9.)
+        .border(1., if selected { ring } else { white(0.08) })
+        .cursor(Cursor::Pointer)
+        .hover(white(0.07))
+        .focusable(true)
+        .focus_ring(2., 2., rgb(accent()))
+        .on_press_tx(select.clone())
+        .child(swatch(preview).a11y_hidden())
+        .child(
+            text(theme.name.clone())
+                .font(ui(11.5))
+                .color(rgb(ink()))
+                .a11y_hidden(),
+        );
+    if preview.representative {
+        card = card.help("Sample colours");
+    }
+    if selected {
+        card = card.fill(fill).child(
+            el().key("welcome-theme-selected")
+                .pin(None, Some(8.), Some(8.), None)
+                .size(18., 18.)
+                .center()
+                .radius(9.)
+                .fill(rgb(accent()))
+                .a11y_hidden()
+                .child(glyph(&CHECK, 13., rgb(on_accent()))),
+        );
+    }
+    if keys::RETURN_PRESSES_FOCUSED {
+        card = card.on_key(move |s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx| {
+            if !keys::return_presses_focused(ev) {
+                return false;
+            }
+            if !tx.key_repeat() {
+                select(s, tx);
+            }
+            true
+        });
+    }
+    card
+}
+
+fn terminal_themes(s: &Workspace) -> El {
+    use TerminalThemeChoice::{FollowChrome, FollowServer, Named};
+    let choices = [
+        FollowServer,
+        FollowChrome,
+        Named("rex/catppuccin-latte".into()),
+        Named("rex/catppuccin-mocha".into()),
+    ];
+    let label = if choices.contains(&s.settings.terminal_theme) {
+        "Terminal theme".to_owned()
+    } else {
+        format!(
+            "Current terminal theme · {}",
+            Workspace::theme_label(&s.settings.terminal_theme)
+        )
+    };
+    col()
+        .gap(6.)
+        .child(
+            text(label.clone())
+                .key("welcome-theme-label")
+                .font(ui(14.))
+                .color(rgb(muted()))
+                .help(label)
+                .w_full()
+                .truncate(),
+        )
+        .child(
+            row()
+                .role("group")
+                .label("Terminal theme")
+                .gap(8.)
+                .children(choices.iter().map(|choice| {
+                    let theme = s
+                        .theme_scan
+                        .catalog
+                        .entries()
+                        .find(|theme| &theme.choice == choice)
+                        .expect("featured themes are bundled");
+                    theme_card(s, theme)
+                })),
+        )
+}
+
 fn appearance(s: &Workspace) -> El {
     let vertical = s.settings.vertical_tabs;
     let chrome = s.settings.chrome_theme;
-    let paired = s.settings.terminal_theme == TerminalThemeChoice::FollowChrome;
     col()
         .gap(12.)
         .child(
@@ -105,45 +214,18 @@ fn appearance(s: &Workspace) -> El {
                     s.change_ui_scale(1, tx)
                 })),
         )
-        .child(
-            row()
-                .gap(10.)
-                .child(pill(
-                    "welcome-chrome",
-                    &format!("Interface · {}", chrome.name()),
-                    Pill::Neutral,
-                    32.,
-                    move |s, tx| {
-                        let all = ChromeTheme::ALL;
-                        let i = all.iter().position(|c| *c == chrome).unwrap_or_default();
-                        s.set_chrome(all[(i + 1) % all.len()], tx);
-                    },
-                ))
-                .child(pill(
-                    "welcome-terminal",
-                    &format!(
-                        "Terminal · {}",
-                        Workspace::theme_label(&s.settings.terminal_theme)
-                    ),
-                    Pill::Neutral,
-                    32.,
-                    move |s, _| {
-                        let choice = if paired {
-                            TerminalThemeChoice::FollowServer
-                        } else {
-                            TerminalThemeChoice::FollowChrome
-                        };
-                        if let Err(error) =
-                            s.apply_theme_slot(super::workspace::ThemeSlot::Default, Some(choice))
-                        {
-                            s.notify(error.to_string());
-                        }
-                    },
-                )),
-        )
-        .child(note(
-            "Choose a control to change it. Zoom applies to the workspace.",
-        ))
+        .child(row().child(pill(
+            "welcome-chrome",
+            &format!("Interface · {}", chrome.name()),
+            Pill::Neutral,
+            32.,
+            move |s, tx| {
+                let all = ChromeTheme::ALL;
+                let i = all.iter().position(|c| *c == chrome).unwrap_or_default();
+                s.set_chrome(all[(i + 1) % all.len()], tx);
+            },
+        )))
+        .child(terminal_themes(s))
 }
 
 fn integrations(s: &Workspace) -> El {
