@@ -6,7 +6,7 @@
 
 - **Welcome to Rex** guides new users through appearance, integrations, migration and shortcuts before connecting. Reopen it from Commands. Existing settings skip the tour.
 
-- **Developer settings in Rex Rune (M5.1).** Inspect the local Rex CLI path, version, API revision, commit and SHA-256, and copy individual values or the active host’s local socket. Developer Mode adds the executable size. Under Executable → Change, choose a trusted absolute path for Developer and Integrations or leave it blank to search PATH, the user bin directory and bundled helpers. The version check disables autostart.
+- **Developer settings in Rex Rune (M5.1).** Search for the Rex CLI path, version and SHA-256 in Settings even before the first check. Copy any available value, including the API revision and commit. On supported platforms, Active host socket copies a percent-encoded Unix URI. Developer Mode adds the executable size. Under Executable → Change, choose a trusted absolute path for Developer and Integrations or leave it blank to search PATH, the user bin directory and bundled helpers. The version check disables autostart.
 
 - **Diagnostics dialog (M5.2).** Open Diagnostics from Commands or press Ctrl Shift , (Shift Command , on macOS). Browse six sections with read-only placeholders, starting at Rex Server. The optional inspector docks when the dialog has at least 900 points of usable width and overlays the page in narrower windows.
 

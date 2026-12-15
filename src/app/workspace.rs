@@ -199,6 +199,8 @@ pub struct Workspace {
     #[cfg(test)]
     pub notification_outbox: super::notify::Outbox,
     pub developer: super::developer::Report,
+    #[cfg(test)]
+    pub(super) developer_probe_updates: Option<flume::Sender<super::developer::ProbeUpdate>>,
     pub integrations: super::integrations::Integrations,
     pub ssh_setup: super::ssh_setup::Setup,
     pub(super) ssh_install: Option<super::ssh_install::Install>,
@@ -394,6 +396,8 @@ impl Workspace {
             #[cfg(test)]
             notification_outbox: Default::default(),
             developer: Default::default(),
+            #[cfg(test)]
+            developer_probe_updates: None,
             integrations: Default::default(),
             ssh_setup: Default::default(),
             ssh_install: None,

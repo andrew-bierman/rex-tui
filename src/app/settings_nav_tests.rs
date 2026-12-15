@@ -1,6 +1,7 @@
 //! Settings navigation: the sidebar and its search, sub-pages, and Back and Forward.
 use super::*;
-use crate::app::panel::SettingsSection;
+use crate::app::{developer::ProbeUpdate, panel::SettingsSection, platform::fake_rex};
+use std::{fs, path::Path, time::Duration};
 
 fn settle(rt: &mut Runtime<Workspace>) {
     for _ in 0..90 {
@@ -322,6 +323,8 @@ fn search_reads_the_rows_the_pages_are_built_from() {
     // A row from each kind of page: a section's, another module's, a sub-page's.
     for (query, label, place) in [
         ("developer mode", "Developer Mode", "Developer"),
+        ("path", "Path", "Developer"),
+        ("version", "Version", "Developer"),
         ("font size", "Font size", "Terminal"),
         ("zoom", "Interface zoom", "Interface"),
         ("toolbar", "Toolbar visibility", "Interface"),
@@ -719,26 +722,59 @@ fn settings_navigation_draws_at_normal_and_minimum_size() {
 }
 
 #[test]
+fn developer_search_opens_unavailable_rows_before_any_probe() {
+    let mut rt = settings(1, (1024., 700.));
+    for label in ["SHA-256", "Active host socket"] {
+        click(&mut rt, "settings-search");
+        type_text(&mut rt, label);
+        let hit = hits(&rt)
+            .iter()
+            .position(|(name, place)| name == label && place == "Developer")
+            .expect("a Developer row matches before checking the CLI");
+        click(&mut rt, &format!("settings-hit:{hit}"));
+        settle(&mut rt);
+        assert_eq!(title(&rt), "Developer");
+        assert!(has(&rt, "settings-found"));
+        press(&mut rt, Key::Escape);
+    }
+}
+
+fn developer_words(rt: &Runtime<Workspace>) -> Vec<String> {
+    element_text(rt, "settings-scroll:developer")
+}
+
+fn click_developer_control(rt: &mut Runtime<Workspace>, key: &str) {
+    rt.update(|_, tx| tx.scroll_center(key));
+    settle(rt);
+    click(rt, key);
+}
+
+#[test]
 fn developer_shows_missing_cli_and_copies_only_local_fields() {
     use rex_rune::platform::local;
 
     let mut rt = settings(2, (1024., 700.));
-    let endpoint = if local::supports_unix_sockets() {
-        "unix:///nonexistent/rex test.sock".to_owned()
-    } else {
-        format!("unix://{}", local::default_socket().display())
-    };
     let clipboard = rune::clipboard::memory();
     rt.use_clipboard(&clipboard);
     click(&mut rt, "settings-section:developer");
     settle(&mut rt);
     assert_eq!(title(&rt), "Developer");
-    assert!(
-        element_text(&rt, "settings-scroll:developer")
-            .join("")
-            .contains("Rex CLI not found")
-    );
-    assert!(!has(&rt, "developer-version"));
+    let words = developer_words(&rt);
+    for text in [
+        "Rex CLI",
+        "Local API",
+        "Rex CLI not found",
+        "Path",
+        "Version",
+        "SHA-256",
+    ] {
+        assert!(words.iter().any(|word| word == text), "{text}: {words:?}");
+    }
+    assert!(words.iter().filter(|word| *word == "Not available").count() >= 3);
+    for key in ["developer-path", "developer-version", "developer-hash"] {
+        assert!(!has(&rt, key));
+    }
+    assert!(!rt.state.settings.developer_mode);
     rt.update(|s, _| {
         s.developer = crate::app::developer::Report::fixture();
         s.settings.hosts[1].endpoint = "https://u:secret@example.org/?token=private".into();
@@ -749,6 +785,9 @@ fn developer_shows_missing_cli_and_copies_only_local_fields() {
     settle(&mut rt);
     assert!(has(&rt, "developer-size"));
     assert!(relaunch(&rt.state).settings.developer_mode);
+    for text in ["Rex CLI", "Local API"] {
+        assert!(developer_words(&rt).iter().any(|word| word == text));
+    }
     for (key, value) in [
         ("developer-path", "/opt/test rex"),
         ("developer-version", "v1.2.3"),
@@ -757,14 +796,17 @@ fn developer_shows_missing_cli_and_copies_only_local_fields() {
         ("developer-size", "123 bytes"),
         ("developer-hash", &"a".repeat(64)),
     ] {
-        rt.update(|_, tx| tx.scroll_center(key));
-        settle(&mut rt);
-        click(&mut rt, key);
+        click_developer_control(&mut rt, key);
         assert_eq!(clipboard.text().as_ref().map(|v| v.as_str()), Some(value));
     }
-    let assert_socket_unavailable = |rt: &Runtime<Workspace>| {
+    click_developer_control(&mut rt, "developer-mode");
+    settle(&mut rt);
+    assert!(!has(&rt, "developer-size"));
+    assert!(!relaunch(&rt.state).settings.developer_mode);
+
+    let assert_socket_unavailable = |rt: &Runtime<Workspace>, expected_clipboard: &str| {
         assert!(!has(rt, "developer-endpoint"));
-        let words = element_text(rt, "settings-scroll:developer");
+        let words = developer_words(rt);
         assert!(
             words
                 .windows(2)
@@ -772,40 +814,317 @@ fn developer_shows_missing_cli_and_copies_only_local_fields() {
         );
         assert_eq!(
             clipboard.text().as_deref().map(String::as_str),
-            Some("sentinel")
+            Some(expected_clipboard)
         );
         words.join("")
     };
 
-    clipboard.set_text("sentinel");
-    rt.update(|s, _| s.settings.hosts[0].endpoint = endpoint.clone());
-    settle(&mut rt);
-    if local::supports_unix_sockets() {
-        rt.update(|_, tx| tx.scroll_center("developer-endpoint"));
+    if !local::supports_unix_sockets() {
+        let placeholder = format!("unix://{}", local::default_socket().display());
+        assert_eq!(placeholder, "unix:///rex/server.sock");
+        clipboard.set_text("sentinel");
+        rt.update(|s, _| s.settings.hosts[0].endpoint = placeholder.clone());
         settle(&mut rt);
-        click(&mut rt, "developer-endpoint");
-        assert_eq!(
-            clipboard.text().as_deref().map(String::as_str),
-            Some(endpoint.as_str())
-        );
-    } else {
-        assert_eq!(endpoint, "unix:///rex/server.sock");
-        let words = assert_socket_unavailable(&rt);
-        assert!(!words.contains(&endpoint));
+        let words = assert_socket_unavailable(&rt, "sentinel");
+        assert!(!words.contains(&placeholder));
     }
 
-    clipboard.set_text("sentinel");
+    for (endpoint, uri) in [
+        (
+            "unix:///nonexistent/rex-test.sock",
+            "unix:///nonexistent/rex-test.sock",
+        ),
+        (
+            "unix:///a b/réx%20.sock",
+            "unix:///a%20b/r%C3%A9x%2520.sock",
+        ),
+        ("unix:///a/b:@~!.sock", "unix:///a/b%3A%40~%21.sock"),
+    ] {
+        rt.update(|s, _| s.settings.hosts[0].endpoint = endpoint.into());
+        settle(&mut rt);
+        if !local::supports_unix_sockets() {
+            assert!(!has(&rt, "developer-endpoint"));
+            continue;
+        }
+        assert!(developer_words(&rt).iter().any(|text| text == uri));
+        click_developer_control(&mut rt, "developer-endpoint");
+        let copied = clipboard.text().unwrap();
+        assert_eq!(copied.as_str(), uri);
+        let path = Path::new(endpoint.strip_prefix("unix://").unwrap());
+        let rexrs::Endpoint::Unix(decoded) = rexrs::Endpoint::parse(copied.as_str()).unwrap()
+        else {
+            panic!("the copied URI should parse as a Unix socket");
+        };
+        assert_eq!(decoded.as_os_str(), path.as_os_str());
+        assert_eq!(rt.state.settings.hosts[0].endpoint, endpoint);
+    }
+
+    rt.update(|_, tx| tx.copy("clipboard sentinel"));
     rt.update(|s, _| s.active = 1);
     settle(&mut rt);
-    let words = assert_socket_unavailable(&rt);
+    let words = assert_socket_unavailable(&rt, "clipboard sentinel");
     assert!(!words.contains("secret") && !words.contains("private"));
+    rt.update(|s, _| s.active = 0);
+    for endpoint in [
+        "",
+        "unix://",
+        "unix://relative.sock",
+        "unix://localhost/a.sock",
+        "unix:///",
+        "unix:///a/",
+        "unix:///a/.",
+        "unix:///a/..",
+        "unix:///a.sock?token=private",
+        "unix:///a.sock#private",
+        "unix:///a\n.sock",
+    ] {
+        rt.update(|s, _| s.settings.hosts[0].endpoint = endpoint.into());
+        settle(&mut rt);
+        assert!(!has(&rt, "developer-endpoint"), "{endpoint:?}");
+        assert!(
+            developer_words(&rt)
+                .iter()
+                .any(|text| text == "Not available")
+        );
+    }
+    assert_eq!(clipboard.text().unwrap().as_str(), "clipboard sentinel");
+}
+
+fn finish_developer_probe(rt: &mut Runtime<Workspace>, updates: &flume::Receiver<ProbeUpdate>) {
+    let apply = updates
+        .recv_timeout(Duration::from_secs(8))
+        .expect("the CLI worker must post a report within its probe bound");
+    rt.update(apply);
+    settle(rt);
+}
+
+fn choose_developer_executable(rt: &mut Runtime<Workspace>, path: &str) {
+    click_developer_control(rt, "developer-choose");
+    rt.update(|s, _| s.panel.as_mut().unwrap().inputs[0] = rune::TextEdit::new(path));
+    settle(rt);
+    click(rt, "save-form");
+}
+
+#[test]
+fn developer_open_and_refresh_inspect_only_private_cli_fixtures() {
+    const FIXTURE: &str = "REX_DEVELOPER_WORKER_FIXTURE";
+    if let Some(root) = std::env::var_os(FIXTURE) {
+        exercise_developer_worker(Path::new(&root));
+        return;
+    }
+    let root = crate::app::scratch::Folder::new("developer-worker");
+    let bin = root.join("path");
+    let user_bin = root.join("user-bin");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&user_bin).unwrap();
+    for executable in [bin.join("rex"), root.join("override rex")] {
+        let reply = r#"{"version":"v1.2.3-test","api_revision":13,"commit":"abcdef123456","token":"fixture-json-secret"}"#;
+        if !fake_rex(&executable, reply) {
+            return;
+        }
+        // Reuse the platform fixture's executable permissions. The script never consults PATH.
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+printf '%s:%s:%s:%s:%s\n' "$#" "$1" "$2" "$3" "${REX_SERVER-unset}" >> "$0.calls"
+printf '%s\n' 'fixture-stderr-secret' >&2
+if [ -f "$0.timeout" ]; then exec /bin/sleep 30; fi
+while [ -f "$0.hold" ]; do /bin/sleep 0.02; done
+/bin/cat "$0.reply"
+if [ -f "$0.fail" ]; then exit 9; fi
+"#,
+        )
+        .unwrap();
+        let mut response = executable.into_os_string();
+        response.push(".reply");
+        fs::write(response, reply).unwrap();
+    }
+    let name = concat!(
+        module_path!(),
+        "::developer_open_and_refresh_inspect_only_private_cli_fixtures"
+    );
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
+        .env(FIXTURE, root.path())
+        .env("PATH", bin)
+        .env("XDG_BIN_HOME", user_bin)
+        .env("REX_SERVER", "unix:///fixture-environment-secret.sock")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn exercise_developer_worker(root: &Path) {
+    use sha2::{Digest, Sha256};
     let mut ws = workspace();
-    let path = ws.test_folder.as_ref().unwrap().join("custom rex");
-    let path = path.to_str().unwrap();
-    assert!(ws.rex_path_error("relative").is_some());
-    assert!(ws.rex_path_error(path).is_none());
-    ws.set_rex_path(path);
-    assert_eq!(relaunch(&ws).settings.rex_cli_path.as_deref(), Some(path));
-    ws.set_rex_path("");
-    assert!(relaunch(&ws).settings.rex_cli_path.is_none());
+    let sent = capture_host(&mut ws, 0);
+    let (replies, updates) = flume::unbounded();
+    ws.developer_probe_updates = Some(replies);
+    ws.perform(Intent::Settings, &mut rune::Tx::default());
+    let mut rt = runtime_at(ws, (1024., 700.));
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    let calls = root.join("path/rex.calls");
+    let hold = root.join("path/rex.hold");
+
+    settle(&mut rt);
+    click(&mut rt, "settings-search");
+    type_text(&mut rt, "sha-256");
+    assert!(hits(&rt).contains(&("SHA-256".into(), "Developer".into())));
+    assert!(
+        rt.state.rex_path_error("").is_none(),
+        "search did not start a check"
+    );
+    assert!(matches!(
+        updates.try_recv(),
+        Err(flume::TryRecvError::Empty)
+    ));
+    assert!(!calls.exists());
+    press(&mut rt, Key::Escape);
+
+    fs::write(&hold, "").unwrap();
+    click(&mut rt, "settings-section:developer");
+    settle(&mut rt);
+    assert!(developer_words(&rt).iter().any(|text| text == "Checking…"));
+    for (key, label) in [
+        ("developer-path", "Path"),
+        ("developer-version", "Version"),
+        ("developer-hash", "SHA-256"),
+    ] {
+        assert!(developer_words(&rt).iter().any(|text| text == label));
+        assert!(!has(&rt, key));
+    }
+    click_developer_control(&mut rt, "developer-mode");
+    assert!(rt.state.settings.developer_mode);
+    assert!(developer_words(&rt).iter().any(|text| text == "Checking…"));
+    assert!(sent.is_empty(), "Developer actions require no server");
+    fs::remove_file(hold).unwrap();
+    finish_developer_probe(&mut rt, &updates);
+
+    let cli = root.join("path/rex");
+    let digest = format!("{:x}", Sha256::digest(fs::read(&cli).unwrap()));
+    for (key, value) in [
+        ("developer-path", cli.to_str().unwrap()),
+        ("developer-version", "v1.2.3-test"),
+        ("developer-hash", &digest),
+        ("developer-revision", "13"),
+        ("developer-commit", "abcdef123456"),
+    ] {
+        click_developer_control(&mut rt, key);
+        assert_eq!(clipboard.text().unwrap().as_str(), value);
+    }
+    assert!(!developer_words(&rt).join("").contains("secret"));
+    click_developer_control(&mut rt, "developer-mode");
+    assert!(!rt.state.settings.developer_mode);
+    assert!(
+        rt.state.rex_path_error("").is_none(),
+        "copy and mode do not start a check"
+    );
+    let invocation = "3:--autostart=false:version:--json:unset\n";
+    assert_eq!(fs::read_to_string(&calls).unwrap(), invocation);
+    assert!(matches!(
+        updates.try_recv(),
+        Err(flume::TryRecvError::Empty)
+    ));
+
+    let overrides = root.join("override rex");
+    fs::write(
+        root.join("override rex.reply"),
+        r#"{"version":"v4.5.6-override"}"#,
+    )
+    .unwrap();
+    let invalid = root.join("missing rex");
+    for (choice, version) in [
+        (overrides.to_str().unwrap(), "v4.5.6-override"),
+        (invalid.to_str().unwrap(), "Rex CLI not found"),
+        ("", "v1.2.3-test"),
+    ] {
+        choose_developer_executable(&mut rt, choice);
+        finish_developer_probe(&mut rt, &updates);
+        assert!(developer_words(&rt).iter().any(|text| text == version));
+        assert_eq!(
+            relaunch(&rt.state).settings.rex_cli_path.as_deref(),
+            (!choice.is_empty()).then_some(choice)
+        );
+        if choice == invalid.to_str().unwrap() {
+            assert!(!has(&rt, "developer-path"));
+            assert_eq!(fs::read_to_string(&calls).unwrap(), invocation);
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("override rex.calls")).unwrap(),
+        invocation
+    );
+
+    let reply_path = root.join("path/rex.reply");
+    for (reply, flag) in [
+        ("malformed reply".to_owned(), None),
+        (r#"{"version":"v9.8.7"}"#.to_owned(), Some("path/rex.fail")),
+        (
+            format!("{}{}", " ".repeat(16384), r#"{"version":"v9.8.7"}"#),
+            None,
+        ),
+        (
+            r#"{"version":"v9.8.7"}"#.to_owned(),
+            Some("path/rex.timeout"),
+        ),
+    ] {
+        let flag = flag.map(|name| root.join(name));
+        if let Some(path) = &flag {
+            fs::write(path, "").unwrap();
+        }
+        fs::write(&reply_path, reply).unwrap();
+        click_developer_control(&mut rt, "developer-refresh");
+        finish_developer_probe(&mut rt, &updates);
+        assert!(
+            developer_words(&rt)
+                .iter()
+                .any(|text| text == "Version unavailable")
+        );
+        assert!(has(&rt, "developer-path") && has(&rt, "developer-hash"));
+        assert!(!has(&rt, "developer-version"));
+        if let Some(path) = flag {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    assert_eq!(fs::read_to_string(&calls).unwrap(), invocation.repeat(6));
+
+    fs::remove_file(&cli).unwrap();
+    fs::remove_file(&calls).unwrap();
+    fs::remove_file(&reply_path).unwrap();
+    click_developer_control(&mut rt, "developer-refresh");
+    finish_developer_probe(&mut rt, &updates);
+    assert!(
+        developer_words(&rt)
+            .iter()
+            .any(|text| text == "Rex CLI not found")
+    );
+    for key in ["developer-path", "developer-version", "developer-hash"] {
+        assert!(!has(&rt, key));
+    }
+    assert!(!calls.exists());
+
+    // An executable candidate can still be unreadable to the inspecting user.
+    fs::rename(overrides, &cli).unwrap();
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .arg("111")
+            .arg(&cli)
+            .status()
+            .unwrap()
+            .success()
+    );
+    if fs::File::open(&cli).is_err() {
+        click_developer_control(&mut rt, "developer-refresh");
+        finish_developer_probe(&mut rt, &updates);
+        assert!(has(&rt, "developer-path"));
+        assert!(!has(&rt, "developer-hash"));
+        assert!(!has(&rt, "developer-version"));
+    }
+    assert_eq!(sent.try_iter().count(), 0, "Developer sent host commands");
 }
