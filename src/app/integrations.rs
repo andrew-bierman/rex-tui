@@ -285,6 +285,18 @@ impl Default for Integrations {
 fn run_rex(args: &[String], path: Option<&str>) -> Result<String, String> {
     let program = super::developer::resolve(path)
         .ok_or("Rex CLI not found. Check the executable path in Settings → Developer.")?;
+    // Only bound read-only status checks. Never interrupt a setup or removal.
+    if args == status_args() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let bytes = runtime
+            .block_on(super::developer::probe(&program, &args, 1024 * 1024))
+            .ok_or("Rex skill status failed or timed out.")?;
+        return String::from_utf8(bytes).map_err(|_| "Invalid Rex skill status.".into());
+    }
     let output = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())

@@ -57,10 +57,15 @@ pub(super) fn resolve(path: Option<&str>) -> Option<PathBuf> {
 }
 
 // Only parse a small JSON reply, never presenting stderr or arbitrary diagnostic text.
-async fn version(path: &Path) -> Option<serde_json::Value> {
-    const LIMIT: u64 = 16384;
+pub(super) async fn probe(path: &Path, args: &[&str], limit: u64) -> Option<Vec<u8>> {
+    tokio::time::timeout(Duration::from_secs(4), read_probe(path, args, limit))
+        .await
+        .ok()?
+}
+
+async fn read_probe(path: &Path, args: &[&str], limit: u64) -> Option<Vec<u8>> {
     let mut child = tokio::process::Command::new(path)
-        .args(["--autostart=false", "version", "--json"])
+        .args(args)
         .env_remove("REX_SERVER")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -72,14 +77,14 @@ async fn version(path: &Path) -> Option<serde_json::Value> {
     child
         .stdout
         .take()?
-        .take(LIMIT + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .await
         .ok()?;
-    if bytes.len() > LIMIT as usize || !child.wait().await.ok()?.success() {
+    if bytes.len() > limit as usize || !child.wait().await.ok()?.success() {
         return None;
     }
-    serde_json::from_slice(&bytes).ok()
+    Some(bytes)
 }
 
 async fn inspect(path: Option<PathBuf>) -> Report {
@@ -97,7 +102,10 @@ async fn inspect(path: Option<PathBuf>) -> Report {
             report.digest = Some(format!("{:x}", hash.finalize()));
         }
     }
-    if let Ok(Some(json)) = tokio::time::timeout(Duration::from_secs(4), version(&path)).await {
+    if let Some(json) = probe(&path, &["--autostart=false", "version", "--json"], 16384)
+        .await
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    {
         report.version = json["version"]
             .as_str()
             .or_else(|| json["rex_version"].as_str())

@@ -203,16 +203,15 @@ fn migration(s: &Workspace, selected: Option<usize>) -> El {
     let Some(i) = selected else {
         return body;
     };
-    let found = matches!(
-        &s.integrations.status,
-        AgentStatus::Ready(items) if items.iter().any(|h| h.id == AGENTS[i].0 && h.detected)
-    );
-    body.child(note(if found {
-        "Paste the prompt into your agent conversation."
-    } else {
-        "Not found on this machine. You can still copy the prompt."
-    }))
-    .child(pill(
+    let detail = match &s.integrations.status {
+        AgentStatus::Ready(items) if items.iter().any(|h| h.id == AGENTS[i].0 && h.detected) => {
+            "Paste the prompt into your agent conversation."
+        }
+        AgentStatus::Ready(_) => "Not found on this machine. You can still copy the prompt.",
+        AgentStatus::Checking => "Checking for agents…",
+        _ => "Agent detection unavailable. You can still copy the prompt.",
+    };
+    body.child(note(detail)).child(pill(
         "welcome-copy",
         "Copy Prompt",
         Pill::Neutral,
