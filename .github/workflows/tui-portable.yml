@@ -121,6 +121,41 @@ jobs:
           package="rex-tui-$TARGET.$ARCHIVE_EXTENSION"
           python scripts/verify-tui-artifact.py "$TARGET" "target/distrib/$package" "$manifest"
           cp "target/distrib/$package" "target/distrib/$package.sha256" target/portable-receipt/
+      - name: Smoke-test the installed Linux pair against disposable Rex
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          # Superlogical Rex 0.1.0-preview.22
+          REX_PREVIEW_COMMIT: a086db17db8d464627c77e3bb0be6d462668b0ac
+        run: |
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu)
+              rex_archive=rex-linux-amd64.zip
+              rex_sha256=ca7ddf35ae34edb3205acb026197647084530cc2da11728019175c3695d17751
+              ;;
+            aarch64-unknown-linux-gnu)
+              rex_archive=rex-linux-arm64.zip
+              rex_sha256=63672ca4f47818c13fd85d8631d4194877120d302639926ff60031255d77fce0
+              ;;
+            *) exit 1 ;;
+          esac
+          smoke_dir="$(mktemp -d "$RUNNER_TEMP/rex.XXXXXXXX")"
+          trap 'rm -rf "$smoke_dir"' EXIT
+          curl --proto '=https' --tlsv1.2 -fsSLo "$smoke_dir/rex.zip" \
+            "https://blob.superlogical.com/download/rex/preview/$REX_PREVIEW_COMMIT/$rex_archive"
+          printf '%s  %s\n' "$rex_sha256" "$smoke_dir/rex.zip" | sha256sum --check --strict
+          unzip -q "$smoke_dir/rex.zip" -d "$smoke_dir/vendor"
+          tar -xJf "target/distrib/rex-tui-$TARGET.tar.xz" -C "$smoke_dir"
+          installed="$smoke_dir/installed prefix/bin"
+          mkdir -p "$installed"
+          install -m 755 "$smoke_dir/rex-tui-$TARGET/rex-tui" \
+            "$smoke_dir/rex-tui-$TARGET/rex-qt-backend" "$installed/"
+          export REX_BIN="$smoke_dir/vendor/rex"
+          printf 'Source %s (%s)\nRex fixture %s (%s), SHA-256 %s\n' \
+            "$GITHUB_SHA" "$TARGET" "$rex_archive" "$REX_PREVIEW_COMMIT" "$rex_sha256"
+          "$REX_BIN" version
+          sha256sum "$installed/rex-tui" "$installed/rex-qt-backend"
+          TMPDIR="$smoke_dir" python scripts/tui-paste-private.py "$installed/rex-tui" --linux-package
       - name: Smoke-test the installed macOS pair against disposable Rex
         if: runner.os == 'macOS'
         shell: bash
