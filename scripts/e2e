@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export TMPDIR="${XDG_CACHE_HOME:-$HOME/.cache}/rex-tui/e2e"
+mkdir -p "$TMPDIR"
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked -j2 --no-default-features --bin rex-qt-backend
+cargo build --locked -j2 --manifest-path tui/Cargo.toml
+mkdir -p target/qt-driver
+(
+  cd target/qt-driver
+  qmake6 ../../qt/rex-qt.pro CONFIG+=test_driver
+  make -j2
+)
+exec uv run --no-project --with pyte==0.8.2 python scripts/e2e_clients.py
