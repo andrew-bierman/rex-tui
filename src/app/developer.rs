@@ -8,6 +8,7 @@ use super::{
     widgets::Pill,
     workspace::Workspace,
 };
+use rex_rune::platform::local;
 use rune::El;
 use rune_kit::Switch;
 use sha2::{Digest, Sha256};
@@ -269,7 +270,10 @@ pub fn section(s: &Workspace) -> El {
         .get(s.active)
         .map(|h| h.endpoint.as_str())
         .filter(|p| {
-            p.starts_with("unix:///") && !p.contains(['?', '#']) && !p.chars().any(char::is_control)
+            local::supports_unix_sockets()
+                && p.starts_with("unix:///")
+                && !p.contains(['?', '#'])
+                && !p.chars().any(char::is_control)
         });
     kit::page([
         mode,

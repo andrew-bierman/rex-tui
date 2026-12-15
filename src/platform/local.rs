@@ -37,6 +37,11 @@ pub fn default_socket() -> PathBuf {
     }
 }
 
+/// Whether this client can attach over the Unix socket transport.
+pub fn supports_unix_sockets() -> bool {
+    cfg!(unix)
+}
+
 /// Open a local Unix socket, or explain why this platform cannot attach to it.
 pub async fn connect(path: &std::path::Path) -> anyhow::Result<Box<dyn crate::transport::Io>> {
     #[cfg(unix)]
@@ -167,6 +172,7 @@ mod tests {
 
     #[test]
     fn the_default_socket_is_where_this_platforms_server_listens() {
+        assert_eq!(supports_unix_sockets(), cfg!(unix));
         let socket = default_socket();
         assert!(socket.ends_with("rex/server.sock"));
         if cfg!(target_os = "macos") {

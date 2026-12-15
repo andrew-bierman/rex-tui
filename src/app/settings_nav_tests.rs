@@ -720,7 +720,14 @@ fn settings_navigation_draws_at_normal_and_minimum_size() {
 
 #[test]
 fn developer_shows_missing_cli_and_copies_only_local_fields() {
+    use rex_rune::platform::local;
+
     let mut rt = settings(2, (1024., 700.));
+    let endpoint = if local::supports_unix_sockets() {
+        "unix:///nonexistent/rex test.sock".to_owned()
+    } else {
+        format!("unix://{}", local::default_socket().display())
+    };
     let clipboard = rune::clipboard::memory();
     rt.use_clipboard(&clipboard);
     click(&mut rt, "settings-section:developer");
@@ -749,17 +756,48 @@ fn developer_shows_missing_cli_and_copies_only_local_fields() {
         ("developer-revision", "13"),
         ("developer-size", "123 bytes"),
         ("developer-hash", &"a".repeat(64)),
-        ("developer-endpoint", "unix:///nonexistent/rex-test.sock"),
     ] {
         rt.update(|_, tx| tx.scroll_center(key));
         settle(&mut rt);
         click(&mut rt, key);
         assert_eq!(clipboard.text().as_ref().map(|v| v.as_str()), Some(value));
     }
+    let assert_socket_unavailable = |rt: &Runtime<Workspace>| {
+        assert!(!has(rt, "developer-endpoint"));
+        let words = element_text(rt, "settings-scroll:developer");
+        assert!(
+            words
+                .windows(2)
+                .any(|row| row == ["Active host socket", "Not available"])
+        );
+        assert_eq!(
+            clipboard.text().as_deref().map(String::as_str),
+            Some("sentinel")
+        );
+        words.join("")
+    };
+
+    clipboard.set_text("sentinel");
+    rt.update(|s, _| s.settings.hosts[0].endpoint = endpoint.clone());
+    settle(&mut rt);
+    if local::supports_unix_sockets() {
+        rt.update(|_, tx| tx.scroll_center("developer-endpoint"));
+        settle(&mut rt);
+        click(&mut rt, "developer-endpoint");
+        assert_eq!(
+            clipboard.text().as_deref().map(String::as_str),
+            Some(endpoint.as_str())
+        );
+    } else {
+        assert_eq!(endpoint, "unix:///rex/server.sock");
+        let words = assert_socket_unavailable(&rt);
+        assert!(!words.contains(&endpoint));
+    }
+
+    clipboard.set_text("sentinel");
     rt.update(|s, _| s.active = 1);
     settle(&mut rt);
-    assert!(!has(&rt, "developer-endpoint"));
-    let words = element_text(&rt, "settings-scroll:developer").join("");
+    let words = assert_socket_unavailable(&rt);
     assert!(!words.contains("secret") && !words.contains("private"));
     let mut ws = workspace();
     let path = ws.test_folder.as_ref().unwrap().join("custom rex");
