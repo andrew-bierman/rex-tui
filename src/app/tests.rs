@@ -5939,6 +5939,15 @@ fn welcome_integration_probes_coalesce_and_only_the_current_request_settles() {
     assert!(requests.is_empty());
     assert_eq!(rt.state.integrations.ran.len(), 1);
 
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+    press(&mut rt, Key::Left);
+    assert!(
+        requests.is_empty(),
+        "returning while Checking shares the request"
+    );
+    expect_label(&mut rt, "Notification service · Checking…");
+
     rt.update(|s, _| {
         s.apply_agent_status(Ok(r#"{"harnesses":[]}"#.into()));
         assert!(
@@ -5997,10 +6006,23 @@ fn welcome_integration_probes_coalesce_and_only_the_current_request_settles() {
         );
     });
     expect_label(&mut rt, "Notification service · Not found");
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+
+    press(&mut rt, Key::Left);
+    let permission = request();
+    rt.update(|s, _| {
+        assert!(
+            s.onboarding_notification_probe
+                .complete(permission, ProbeStatus::PermissionRequired)
+        );
+    });
+    expect_label(&mut rt, "Notification service · Permission required");
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
 
     drop(requests);
     press(&mut rt, Key::Left);
-    press(&mut rt, Key::Right);
     expect_label(&mut rt, "Notification service · Unavailable");
     assert!(rt.state.notifier.is_none());
     assert_eq!(rt.state.notification_health, settings_health);
@@ -6011,19 +6033,23 @@ fn welcome_integration_probes_coalesce_and_only_the_current_request_settles() {
 
 #[test]
 fn welcome_draws_each_step_at_minimum_size() {
-    let Some(mut camera) = pane_verb_tests::Camera::new() else {
-        return;
-    };
+    let mut camera = pane_verb_tests::Camera::new();
     let owner = workspace();
-    let fonts = super::fonts::load("IBM Plex Mono", &[]);
-    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
-    let mut rt = Runtime::with_text(
-        relaunch(&owner),
-        view,
-        (640., 480.),
-        Env::new(true, 1.),
-        rune::text::TextSystem::new(fonts.files, fonts.families),
-    );
+    let _families = camera
+        .as_ref()
+        .map(|_| rune::text::with_families("Inter", "IBM Plex Mono"));
+    let mut rt = if camera.is_some() {
+        let fonts = super::fonts::load("IBM Plex Mono", &[]);
+        Runtime::with_text(
+            relaunch(&owner),
+            view,
+            (640., 480.),
+            Env::new(true, 1.),
+            rune::text::TextSystem::new(fonts.files, fonts.families),
+        )
+    } else {
+        runtime_at(relaunch(&owner), (640., 480.))
+    };
     rt.on_key = Some(super::on_key);
     for step in ["start", "appearance", "integrations", "migration", "finish"] {
         for _ in 0..30 {
@@ -6035,7 +6061,22 @@ fn welcome_draws_each_step_at_minimum_size() {
             let next = pane_verb_tests::rect(&rt, "welcome-next");
             assert!(copy[1] + copy[3] <= next[1]);
         }
-        camera.snap(&mut rt, &format!("welcome-{step}"));
+        for el in rt
+            .elements()
+            .iter()
+            .filter(|el| !el.exiting && (el.text.is_some() || el.focusable))
+        {
+            let [x, y, width, height] = el.rect;
+            assert!(
+                x >= -0.01 && y >= -0.01 && x + width <= 640.01 && y + height <= 480.01,
+                "{step}: {} is outside the window at {:?}",
+                el.path,
+                el.rect
+            );
+        }
+        if let Some(camera) = camera.as_mut() {
+            camera.snap(&mut rt, &format!("welcome-{step}"));
+        }
         assert!(rt.state.hosts.is_empty());
         click(&mut rt, "welcome-next");
     }

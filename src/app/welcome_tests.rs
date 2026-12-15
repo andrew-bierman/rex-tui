@@ -278,3 +278,111 @@ fn welcome_held_text_cannot_repeat_into_a_focused_commands_field() {
     native_key(&mut rt, Code::KeyB, key, true, false);
     assert_eq!(rt.state.panel.as_ref().unwrap().inputs[0].text, "b");
 }
+
+#[test]
+fn welcome_migration_is_optional_and_copies_the_bundled_prompt_locally() {
+    let (mut ws, host_outbox) = tabbed_workspace("split");
+    let (terminal, pty_outbox) = flume::unbounded();
+    live_terminal(&mut ws, "block:b", &terminal);
+    ws.settings.save(&ws.settings_path).unwrap();
+    let mut rt = welcome_runtime(ws);
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("prior clipboard text");
+    rt.use_clipboard(&clipboard);
+    open_commands_guide(&mut rt);
+    for _ in 0..3 {
+        press(&mut rt, Key::Right);
+    }
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+    assert!(!has(&rt, "welcome-copy"));
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Finish));
+    click(&mut rt, "welcome-back");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+    rt.update(|s, _| {
+        s.apply_agent_status(Ok(
+            r#"{"harnesses":[{"id":"codex","detected":false}]}"#.into()
+        ));
+    });
+
+    let profile = rt.state.settings_path.clone();
+    let files = || {
+        std::fs::read_dir(profile.parent().unwrap())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name(),
+                    entry.metadata().unwrap().modified().unwrap(),
+                )
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before_files = files();
+    let before_profile = std::fs::read(&profile).unwrap();
+    let before_cli = rt.state.integrations.ran.clone();
+    host_outbox.drain().for_each(drop);
+    pty_outbox.drain().for_each(drop);
+
+    click(&mut rt, "welcome-agent-1");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(Some(1))));
+    assert!(rt.elements().iter().any(|el| {
+        !el.exiting
+            && el.text.as_deref()
+                == Some("Not found on this machine. You can still copy the prompt.")
+    }));
+    assert_eq!(clipboard.text().unwrap().as_str(), "prior clipboard text");
+    click(&mut rt, "welcome-copy");
+    assert_eq!(
+        clipboard.text().unwrap().as_bytes(),
+        include_bytes!("migrate_prompt.md")
+    );
+
+    assert_eq!(rt.state.integrations.ran, before_cli);
+    assert_eq!(files(), before_files);
+    assert_eq!(std::fs::read(&profile).unwrap(), before_profile);
+    assert!(host_outbox.is_empty());
+    assert!(pty_outbox.is_empty());
+}
+
+#[test]
+fn welcome_finish_shows_effective_shortcuts_and_can_return_to_migration() {
+    use rex_rune::settings::shortcuts::Shortcuts;
+
+    let owner = workspace();
+    std::fs::write(
+        Shortcuts::path(&owner.settings_path),
+        r#"[
+          {"keys":"ctrl+shift+p","action":null},
+          {"keys":"ctrl+alt+g","action":"client.palette.toggle"},
+          {"keys":"ctrl+k","action":null}
+        ]"#,
+    )
+    .unwrap();
+    let mut rt = welcome_runtime(relaunch(&owner));
+    for _ in 0..4 {
+        press(&mut rt, Key::Right);
+    }
+    assert_eq!(rt.state.welcome, Some(Page::Finish));
+    let elements = rt.elements();
+    let row_values = |label| {
+        let title = elements
+            .iter()
+            .find(|el| !el.exiting && el.text.as_deref() == Some(label))
+            .unwrap();
+        let prefix = format!("{}/", elements[title.parent.unwrap()].path);
+        elements
+            .iter()
+            .filter(|el| !el.exiting && el.path.starts_with(&prefix))
+            .filter_map(|el| el.text.as_deref())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(row_values("Commands"), ["Commands", "Ctrl", "Alt", "G"]);
+    assert_eq!(
+        row_values("Switch sessions"),
+        ["Switch sessions", "Unbound"]
+    );
+    click(&mut rt, "welcome-back");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+    assert!(has(&rt, "welcome-agent-1"));
+}
