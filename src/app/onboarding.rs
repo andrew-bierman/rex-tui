@@ -247,7 +247,7 @@ fn shortcuts(s: &Workspace) -> El {
         ("Commands", "client.palette.toggle", serde_json::Value::Null),
         ("Switch sessions", "session.switch", serde_json::Value::Null),
         (
-            "Split pane",
+            "Split right",
             "pane.split",
             serde_json::json!({"direction":"right"}),
         ),

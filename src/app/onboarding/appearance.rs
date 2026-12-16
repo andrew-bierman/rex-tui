@@ -184,12 +184,20 @@ fn terminal(s: &Workspace) -> El {
         (false, false) => None,
     };
 
-    use TerminalThemeChoice::{FollowChrome, FollowServer, RexDefault};
-    static CHOICES: [(&str, TerminalThemeChoice); 3] = [
-        ("welcome-follow-server", FollowServer),
-        ("welcome-follow-chrome", FollowChrome),
-        ("welcome-rex-colours", RexDefault),
-    ];
+    use TerminalThemeChoice::{FollowChrome, FollowServer, Named, RexDefault};
+    let theme_pill = |key, choice: TerminalThemeChoice| {
+        let label = Workspace::theme_label(&choice).to_owned();
+        let kind = if saved == Some(&choice) {
+            Pill::Primary
+        } else {
+            Pill::Neutral
+        };
+        pill(key, &label, kind, 27., move |s, _| {
+            if let Err(error) = s.apply_theme_slot(s.compact_theme_slot(), Some(choice.clone())) {
+                s.notify(error.to_string());
+            }
+        })
+    };
     col()
         .grow(1.)
         .min_w(0.)
@@ -228,23 +236,27 @@ fn terminal(s: &Workspace) -> El {
                         ),
                 ),
         )
-        .child(row().gap(6.).children(CHOICES.iter().map(|(key, choice)| {
-            pill(
-                key,
-                Workspace::theme_label(choice),
-                if saved == Some(choice) {
-                    Pill::Primary
-                } else {
-                    Pill::Neutral
-                },
-                27.,
-                move |s, _| {
-                    if let Err(error) =
-                        s.apply_theme_slot(s.compact_theme_slot(), Some(choice.clone()))
-                    {
-                        s.notify(error.to_string());
-                    }
-                },
-            )
-        })))
+        .child(
+            col()
+                .gap(6.)
+                .child(
+                    row()
+                        .gap(6.)
+                        .child(theme_pill("welcome-follow-server", FollowServer))
+                        .child(theme_pill("welcome-follow-chrome", FollowChrome))
+                        .child(theme_pill("welcome-rex-colours", RexDefault)),
+                )
+                .child(
+                    row()
+                        .gap(6.)
+                        .child(theme_pill(
+                            "welcome-catppuccin-latte",
+                            Named("rex/catppuccin-latte".into()),
+                        ))
+                        .child(theme_pill(
+                            "welcome-catppuccin-mocha",
+                            Named("rex/catppuccin-mocha".into()),
+                        )),
+                ),
+        )
 }

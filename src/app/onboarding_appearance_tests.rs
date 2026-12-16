@@ -80,6 +80,14 @@ fn welcome_appearance_saves_choices_and_previews_effective_zoom() {
         ("welcome-follow-server", FollowServer),
         ("welcome-follow-chrome", FollowChrome),
         ("welcome-rex-colours", RexDefault),
+        (
+            "welcome-catppuccin-latte",
+            Named("rex/catppuccin-latte".into()),
+        ),
+        (
+            "welcome-catppuccin-mocha",
+            Named("rex/catppuccin-mocha".into()),
+        ),
     ] {
         click_and_settle(&mut rt, key);
         let saved = Settings::load(&owner.settings_path).unwrap();
@@ -195,6 +203,8 @@ fn welcome_appearance_keeps_unavailable_names_and_controls_inside_minimum_window
         "welcome-follow-server",
         "welcome-follow-chrome",
         "welcome-rex-colours",
+        "welcome-catppuccin-latte",
+        "welcome-catppuccin-mocha",
     ] {
         let [x, y, w, h] = rect(&rt, key);
         assert!(
