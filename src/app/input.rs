@@ -24,6 +24,37 @@ fn space(ev: &KeyEvent, tx: &Tx) -> bool {
         || matches!(&ev.key, Key::Text(t) if t == " ")
 }
 
+fn key_input<'a>(event: &'a KeyEvent, tx: &Tx) -> Input<'a> {
+    Input {
+        event,
+        code: tx.physical_key(),
+        base: tx.key_base(),
+        repeat: tx.key_repeat(),
+    }
+}
+
+pub fn diagnostics_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let input = key_input(ev, tx);
+    if !input.repeat
+        && matches!(
+            ev.key,
+            Key::Tab
+                | Key::Up
+                | Key::Down
+                | Key::Left
+                | Key::Right
+                | Key::Home
+                | Key::End
+                | Key::Escape
+        )
+    {
+        // Rune's focus group and modal still handle this press. If they take it,
+        // workspace bindings must ignore its repeats after the dialog closes.
+        s.bindings.consumed.insert(input.identity(), true);
+    }
+    false
+}
+
 /// Global actions also reach fields and dialogs. Matching is still data-driven.
 pub fn global_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.recording().is_some() {
@@ -33,16 +64,20 @@ pub fn global_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) -> bool {
-    let input = Input {
-        event: ev,
-        code: tx.physical_key(),
-        base: tx.key_base(),
-        repeat: tx.key_repeat(),
-    };
+    let input = key_input(ev, tx);
     let identity = input.identity();
     // A modal may have taken the previous release; a fresh press starts a new hold.
     if !input.repeat {
         s.bindings.consumed.remove(&identity);
+    }
+    // A modal may consume a press before the workspace sees it. Its repeat
+    // must not become a new shortcut after the modal disappears.
+    if input.repeat
+        && !global_only
+        && !s.bindings.consumed.contains_key(&identity)
+        && !s.forwarded.contains_key(&identity)
+    {
+        return true;
     }
     if input.repeat && s.bindings.consumed.get(&identity) == Some(&true) {
         return true;
@@ -340,15 +375,29 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
         // Both unbound keys and explicit forward bindings return focus to the terminal.
         tx.blur();
     }
-    let code = tx.physical_key();
-    let action = if tx.key_repeat() {
+    let input = key_input(ev, tx);
+    let identity = input.identity();
+    let Input {
+        code, base, repeat, ..
+    } = input;
+    if !repeat {
+        s.forwarded.remove(&identity);
+    }
+    let Some(block) = s.focused_block() else {
+        return true;
+    };
+    let target = s.term_key(&block);
+    // Repeats must follow a press sent to the same terminal.
+    if repeat && s.forwarded.get(&identity) != Some(&target) {
+        return true;
+    }
+    let action = if repeat {
         Action::Repeat
     } else {
         Action::Press
     };
-    let base = tx.key_base();
     let composes = s.option_composes(tx.alt_keys());
-    let Some(term) = s.active_terminal_mut() else {
+    let Some(term) = s.terminals.get_mut(&target) else {
         return true;
     };
     if !term.status().live {
@@ -368,15 +417,7 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
             }
         });
         s.last_keypress = Some(std::time::Instant::now());
-        s.forwarded.insert(
-            Input {
-                event: ev,
-                code,
-                base,
-                repeat: false,
-            }
-            .identity(),
-        );
+        s.forwarded.insert(identity, target);
     }
     true
 }
@@ -384,30 +425,22 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
 /// A release reaches the PTY only when its press did: keys a shortcut, popup or field took
 /// keep their releases local, even when the popup closed in between.
 pub fn on_key_up(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let code = tx.physical_key();
-    let base = tx.key_base();
-    let identity = Input {
-        event: ev,
-        code,
-        base,
-        repeat: false,
-    }
-    .identity();
+    let input = key_input(ev, tx);
+    let identity = input.identity();
     let consumed = s.bindings.consumed.remove(&identity).is_some();
-    if !s.forwarded.remove(&identity) {
-        return consumed || s.panel.is_none();
-    }
+    let target = s.forwarded.remove(&identity);
     let composes = s.option_composes(tx.alt_keys());
-    if let Some(term) = s.active_terminal_mut()
+    if let Some(target) = &target
+        && let Some(term) = s.terminals.get_mut(target)
         && term.status().live
-        && let Some(mut payload) = keys::payload(ev, code, base, Action::Release)
+        && let Some(mut payload) = keys::payload(ev, input.code, input.base, Action::Release)
     {
         if composes {
             keys::option_composed(&mut payload, ev);
         }
         term.send(Command::Key(payload));
     }
-    true
+    s.panel.is_none() || consumed || target.is_some()
 }
 
 pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {

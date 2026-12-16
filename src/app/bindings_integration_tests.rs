@@ -590,7 +590,7 @@ fn unbound_ctrl_tab_press_and_release_are_forwarded() {
     let mut rt = runtime(ws);
     key(&mut rt, Code::Tab, ctrl(Key::Tab), true, false);
     assert!(
-        rt.state.forwarded.contains(
+        rt.state.forwarded.contains_key(
             &Input {
                 event: &ctrl(Key::Tab),
                 code: Some(Code::Tab),
