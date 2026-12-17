@@ -852,7 +852,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::CopyDebug => s.copy_debug_info(tx),
         Handler::Welcome => {
             s.close_panel(tx);
-            s.welcome = Some(super::onboarding::Page::Welcome);
+            super::onboarding::open(s);
         }
         Handler::About => s.perform(Intent::About, tx),
         Handler::ReportIssue => s.open_link(super::commands::issue_url()),

@@ -6,7 +6,7 @@
 //! the bundle is checked before the framework is touched. Without a signature or
 //! registration, requests are refused with `UNErrorDomain` 1. `scripts/macos-app.py`
 //! builds and ad-hoc signs the bundle a source build needs.
-use crate::app::notify::{Backend, Event, Kind, Note, Service, Session};
+use crate::app::notify::{Backend, Event, Kind, Note, ProbeFuture, ProbeStatus, Service, Session};
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObjectProtocol, ProtocolObject};
@@ -52,6 +52,14 @@ fn allowed(status: UNAuthorizationStatus) -> Result<(), Service> {
         Err(Service::Unavailable(DENIED.into()))
     } else {
         Err(Service::Unavailable(WAITING.into()))
+    }
+}
+
+fn probe_status(status: Result<UNAuthorizationStatus, Service>) -> ProbeStatus {
+    match status {
+        Ok(UNAuthorizationStatus::NotDetermined) => ProbeStatus::PermissionRequired,
+        Ok(status) if allowed(status).is_ok() => ProbeStatus::Available,
+        _ => ProbeStatus::Unavailable,
     }
 }
 
@@ -167,6 +175,7 @@ pub struct Desktop {
     center: Option<Retained<UNUserNotificationCenter>>,
     /// The notification centre's delegate is weak; this keeps ours alive.
     _delegate: Option<Retained<Delegate>>,
+    delegate_events: Option<flume::Sender<Event>>,
     events: flume::Receiver<Event>,
     /// This launch's request identifier prefix.
     prefix: String,
@@ -182,30 +191,31 @@ impl Desktop {
         let identifier = unsafe { NSBundle::mainBundle().bundleIdentifier() };
         let identifier = identifier.as_ref().map(|id| id.to_string());
         let problem = bundle_problem(identifier.as_deref());
+        let center = problem
+            .is_none()
+            .then(|| unsafe { UNUserNotificationCenter::currentNotificationCenter() });
         let (events, receiver) = flume::unbounded();
-        let mut desktop = Self {
+        Self {
             problem,
-            center: None,
+            center,
             _delegate: None,
+            delegate_events: Some(events),
             events: receiver,
             prefix: launch_prefix(),
             asking: None,
             next_id: 0,
-        };
-        if desktop.problem.is_none() {
-            desktop.install(events);
         }
-        desktop
     }
 
-    /// Called only after the bundle check: from a bare executable the notification centre
-    /// raises before this returns.
-    fn install(&mut self, events: flume::Sender<Event>) {
-        let center = unsafe { UNUserNotificationCenter::currentNotificationCenter() };
-        let delegate = Delegate::new(events, self.prefix.clone());
-        unsafe { center.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
-        self.center = Some(center);
-        self._delegate = Some(delegate);
+    fn install_delegate(&mut self) {
+        if let Some(events) = self.delegate_events.take() {
+            let delegate = Delegate::new(events, self.prefix.clone());
+            unsafe {
+                self.center()
+                    .setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            }
+            self._delegate = Some(delegate);
+        }
     }
 
     fn owner(&self) -> String {
@@ -223,8 +233,7 @@ impl Desktop {
         self.next_id
     }
 
-    /// The system's answer for this app, bounded like every other desktop call.
-    async fn settings(&self) -> Result<UNAuthorizationStatus, Service> {
+    fn settings_request(&self) -> flume::Receiver<UNAuthorizationStatus> {
         let (tx, rx) = flume::bounded(1);
         let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
             let status = unsafe { settings.as_ref().authorizationStatus() };
@@ -235,7 +244,12 @@ impl Desktop {
             self.center()
                 .getNotificationSettingsWithCompletionHandler(&block)
         };
-        receive(rx).await
+        rx
+    }
+
+    /// The system's answer for this app, bounded like every other desktop call.
+    async fn settings(&self) -> Result<UNAuthorizationStatus, Service> {
+        receive(self.settings_request()).await
     }
 
     /// Ask, alert only: badges and sounds are not Rex's (it has sounds of its own). A
@@ -287,6 +301,14 @@ async fn receive<T>(rx: flume::Receiver<T>) -> Result<T, Service> {
 }
 
 impl Backend for Desktop {
+    fn probe(&self) -> ProbeFuture {
+        if self.problem.is_some() {
+            return Box::pin(std::future::ready(ProbeStatus::Unavailable));
+        }
+        let settings = self.settings_request();
+        Box::pin(async move { probe_status(receive(settings).await) })
+    }
+
     async fn ready(&mut self) -> Result<String, Service> {
         if let Some(problem) = &self.problem {
             return Err(problem.clone());
@@ -310,6 +332,7 @@ impl Backend for Desktop {
         if let Some(problem) = &self.problem {
             return Err(problem.clone());
         }
+        self.install_delegate();
         let id = if replaces == 0 {
             self.next_id()
         } else {
@@ -365,7 +388,6 @@ impl Session for Desktop {
     async fn event(&mut self) -> Event {
         match self.events.recv_async().await {
             Ok(event) => event,
-            // The delegate holds the sender for as long as this worker exists.
             Err(_) => std::future::pending().await,
         }
     }
@@ -434,6 +456,7 @@ mod tests {
             problem: None,
             center: None,
             _delegate: None,
+            delegate_events: None,
             events: flume::unbounded().1,
             prefix: prefix.clone(),
             asking: None,
@@ -519,6 +542,50 @@ mod tests {
             bundle_problem(None).expect("no bundle").reason(),
             "Start Rex Rune.app to allow notifications"
         );
+    }
+
+    #[test]
+    fn the_onboarding_probe_reports_permission_without_requesting_it() {
+        assert_eq!(
+            probe_status(Ok(UNAuthorizationStatus::NotDetermined)),
+            ProbeStatus::PermissionRequired
+        );
+        for status in [
+            UNAuthorizationStatus::Authorized,
+            UNAuthorizationStatus::Provisional,
+            UNAuthorizationStatus::Ephemeral,
+        ] {
+            assert_eq!(probe_status(Ok(status)), ProbeStatus::Available);
+        }
+        assert_eq!(
+            probe_status(Ok(UNAuthorizationStatus::Denied)),
+            ProbeStatus::Unavailable
+        );
+        assert_eq!(
+            probe_status(Err(Service::Unreachable(NO_ANSWER.into()))),
+            ProbeStatus::Unavailable
+        );
+    }
+
+    #[test]
+    fn the_onboarding_probe_guards_a_bare_executable_before_querying_settings() {
+        use futures_util::FutureExt;
+
+        let desktop = Desktop {
+            problem: bundle_problem(None),
+            center: None,
+            _delegate: None,
+            delegate_events: None,
+            events: flume::unbounded().1,
+            prefix: launch_prefix(),
+            asking: None,
+            next_id: 0,
+        };
+        assert_eq!(
+            desktop.probe().now_or_never(),
+            Some(ProbeStatus::Unavailable)
+        );
+        assert!(desktop.asking.is_none());
     }
 
     #[test]

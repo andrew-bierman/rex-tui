@@ -40,6 +40,8 @@ mod navigation_tests;
 mod nerd_symbols_tests;
 #[path = "notification_tests.rs"]
 mod notification_tests;
+#[path = "onboarding_appearance_tests.rs"]
+mod onboarding_appearance_tests;
 #[path = "pane_ergonomics_tests.rs"]
 mod pane_ergonomics_tests;
 #[path = "pane_header_icon_tests.rs"]
@@ -92,6 +94,8 @@ mod titles_tests;
 mod toolbar_reveal_tests;
 #[path = "updates_tests.rs"]
 mod updates_tests;
+#[path = "welcome_tests.rs"]
+mod welcome_tests;
 #[path = "wiring_tests.rs"]
 mod wiring_tests;
 #[path = "workspace_fixes_tests.rs"]
@@ -157,6 +161,10 @@ fn relaunch(ws: &Workspace) -> Workspace {
         "--endpoint",
         "unix:///nonexistent/rex-test.sock",
     ]);
+    relaunch_with_options(ws, options)
+}
+
+fn relaunch_with_options(ws: &Workspace, options: Options) -> Workspace {
     let settings = Settings::load(&ws.settings_path).unwrap();
     let handle = rune::App::new(AppSpec::new("Rex", (1024., 700.), placeholder, view)).handle();
     Workspace::new(options, settings, ws.settings_path.clone(), handle, None)
@@ -5887,58 +5895,165 @@ fn the_switcher_names_its_highlighted_row_to_assistive_technology() {
 }
 
 #[test]
-fn welcome_precedes_host_start_and_skip_persists() {
-    use super::onboarding::Page;
-    let owner = workspace();
-    assert!(!Settings::load(&owner.settings_path).unwrap().onboarded);
-    std::fs::write(&owner.settings_path, b"").unwrap();
-    let fresh = relaunch(&owner);
-    assert!(!fresh.hosts_started());
-    let mut rt = runtime_at(fresh, (640., 480.));
+fn welcome_integration_probes_coalesce_and_only_the_current_request_settles() {
+    use super::{
+        integrations::AgentStatus,
+        notify::{Health, Notifier, ProbeStatus, Request, Service, TestResult},
+        onboarding::{self, Page},
+    };
+
+    let mut ws = workspace();
+    onboarding::open(&mut ws);
+    let (notifier, requests) = Notifier::channel();
+    ws.notifier = Some(notifier);
+    let settings_health = Health {
+        service: Service::NotFound,
+        test: TestResult::Sending,
+    };
+    ws.notification_health = settings_health.clone();
+    let mut rt = runtime_at(ws, (640., 480.));
     rt.on_key = Some(super::on_key);
-    assert!(has(&rt, "welcome-next"));
-    press(&mut rt, Key::Enter);
-    assert_eq!(rt.state.welcome, Some(Page::Appearance));
-    click(&mut rt, "welcome-tabs");
-    assert!(!Settings::load(&owner.settings_path).unwrap().onboarded);
-    click(&mut rt, "welcome-back");
-    assert_eq!(rt.state.welcome, Some(Page::Welcome));
-    for _ in 0..4 {
-        click(&mut rt, "welcome-next");
-        assert!(rt.state.hosts.is_empty());
-    }
-    assert_eq!(rt.state.welcome, Some(Page::Finish));
+    let request = || match requests.try_recv().expect("onboarding request") {
+        Request::OnboardingProbe(serial) => serial,
+        Request::Deliver(_) => {
+            panic!("welcome must not request notification delivery or readiness")
+        }
+    };
+    let expect_label = |rt: &mut Runtime<Workspace>, words| {
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| !el.exiting && el.text.as_deref() == Some(words)),
+            "missing {words:?}"
+        );
+    };
+
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Right);
+    let first = request();
+    expect_label(&mut rt, "Rex Agent Skill · Checking…");
+    expect_label(&mut rt, "Notification service · Checking…");
+    assert_eq!(
+        rt.state.integrations.ran,
+        [vec!["--autostart=false", "skill", "status", "--json"]]
+    );
+    press(&mut rt, Key::Left);
+    press(&mut rt, Key::Right);
+    assert!(requests.is_empty());
+    assert_eq!(rt.state.integrations.ran.len(), 1);
+
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+    press(&mut rt, Key::Left);
+    assert!(
+        requests.is_empty(),
+        "returning while Checking shares the request"
+    );
+    expect_label(&mut rt, "Notification service · Checking…");
+
+    rt.update(|s, _| {
+        s.apply_agent_status(Ok(r#"{"harnesses":[]}"#.into()));
+        assert!(
+            s.onboarding_notification_probe
+                .complete(first, ProbeStatus::Available)
+        );
+    });
+    expect_label(&mut rt, "Notification service · Available");
+    assert!(matches!(
+        rt.state.integrations.status,
+        AgentStatus::Ready(_)
+    ));
+
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+    press(&mut rt, Key::Left);
+    let equal = request();
+    expect_label(&mut rt, "Notification service · Checking…");
+    rt.update(|s, _| {
+        assert!(
+            s.onboarding_notification_probe
+                .complete(equal, ProbeStatus::Available)
+        );
+        s.apply_agent_status(Err("Rex CLI not found".into()));
+    });
+    expect_label(&mut rt, "Notification service · Available");
+    expect_label(&mut rt, "Rex Agent Skill · Unavailable");
+
+    press(&mut rt, Key::Left);
+    press(&mut rt, Key::Right);
+    let stale = request();
     press(&mut rt, Key::Escape);
     assert!(rt.state.welcome.is_none());
-    assert!(rt.state.hosts_started());
-    assert!(Settings::load(&owner.settings_path).unwrap().onboarded);
-    assert!(relaunch(&owner).welcome.is_none());
-}
+    rt.update(|s, _| {
+        assert!(
+            !s.onboarding_notification_probe
+                .complete(stale, ProbeStatus::Available)
+        );
+        onboarding::open(s);
+    });
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Right);
+    let current = request();
+    assert_ne!(current, stale);
+    rt.update(|s, _| {
+        assert!(
+            !s.onboarding_notification_probe
+                .complete(stale, ProbeStatus::Available)
+        );
+    });
+    expect_label(&mut rt, "Notification service · Checking…");
+    rt.update(|s, _| {
+        assert!(
+            s.onboarding_notification_probe
+                .complete(current, ProbeStatus::NotFound)
+        );
+    });
+    expect_label(&mut rt, "Notification service · Not found");
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
 
-#[test]
-fn welcome_preserves_legacy_preferences() {
-    let owner = workspace();
-    std::fs::write(&owner.settings_path, br#"{"ui_scale":1.1}"#).unwrap();
-    let saved = Settings::load(&owner.settings_path).unwrap();
-    assert!(saved.onboarded);
-    assert_eq!(saved.ui_scale, 1.1);
+    press(&mut rt, Key::Left);
+    let permission = request();
+    rt.update(|s, _| {
+        assert!(
+            s.onboarding_notification_probe
+                .complete(permission, ProbeStatus::PermissionRequired)
+        );
+    });
+    expect_label(&mut rt, "Notification service · Permission required");
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
+
+    drop(requests);
+    press(&mut rt, Key::Left);
+    expect_label(&mut rt, "Notification service · Unavailable");
+    assert!(rt.state.notifier.is_none());
+    assert_eq!(rt.state.notification_health, settings_health);
+    assert!(rt.state.notification_outbox.commands.is_empty());
+    click(&mut rt, "welcome-next");
+    assert_eq!(rt.state.welcome, Some(Page::Migration(None)));
 }
 
 #[test]
 fn welcome_draws_each_step_at_minimum_size() {
-    let Some(mut camera) = pane_verb_tests::Camera::new() else {
-        return;
-    };
+    let mut camera = pane_verb_tests::Camera::new();
     let owner = workspace();
-    let fonts = super::fonts::load("IBM Plex Mono", &[]);
-    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
-    let mut rt = Runtime::with_text(
-        relaunch(&owner),
-        view,
-        (640., 480.),
-        Env::new(true, 1.),
-        rune::text::TextSystem::new(fonts.files, fonts.families),
-    );
+    let _families = camera
+        .as_ref()
+        .map(|_| rune::text::with_families("Inter", "IBM Plex Mono"));
+    let mut rt = if camera.is_some() {
+        let fonts = super::fonts::load("IBM Plex Mono", &[]);
+        Runtime::with_text(
+            relaunch(&owner),
+            view,
+            (640., 480.),
+            Env::new(true, 1.),
+            rune::text::TextSystem::new(fonts.files, fonts.families),
+        )
+    } else {
+        runtime_at(relaunch(&owner), (640., 480.))
+    };
     rt.on_key = Some(super::on_key);
     for step in ["start", "appearance", "integrations", "migration", "finish"] {
         for _ in 0..30 {
@@ -5950,7 +6065,22 @@ fn welcome_draws_each_step_at_minimum_size() {
             let next = pane_verb_tests::rect(&rt, "welcome-next");
             assert!(copy[1] + copy[3] <= next[1]);
         }
-        camera.snap(&mut rt, &format!("welcome-{step}"));
+        for el in rt
+            .elements()
+            .iter()
+            .filter(|el| !el.exiting && (el.text.is_some() || el.focusable))
+        {
+            let [x, y, width, height] = el.rect;
+            assert!(
+                x >= -0.01 && y >= -0.01 && x + width <= 640.01 && y + height <= 480.01,
+                "{step}: {} is outside the window at {:?}",
+                el.path,
+                el.rect
+            );
+        }
+        if let Some(camera) = camera.as_mut() {
+            camera.snap(&mut rt, &format!("welcome-{step}"));
+        }
         assert!(rt.state.hosts.is_empty());
         click(&mut rt, "welcome-next");
     }

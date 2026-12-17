@@ -39,6 +39,11 @@ paths so the whole dependency graph sees a single `rune`. Nothing outside the ve
   runtime access. No dispatch behavior changes. `src/app/physical_input_tests.rs` checks
   base/code/modifier delivery, repeat reporting and release routing through this API.
 
+- `El::on_key_preview` lets the app view's root observe presses and releases ahead of
+  Rune focus and editing. Welcome uses it to keep a held key local across dismissal,
+  including focused button activation and clipboard shortcuts from native events without
+  physical key codes. `Runtime::logical_key_input` exposes that input path to headless tests.
+
 Rex runs in a borderless window and draws its own chrome: resize bands, a drag region and
 the window manager's menu on right-click. It has no minimize or maximize buttons;
 `examples/chrome_spike.rs` exercises those. A borderless Linux window cannot minimize,

@@ -160,14 +160,6 @@ impl Default for Client {
 }
 impl Client {
     pub fn connect(&mut self, wake: Waker) { self.wake = wake; }
-    pub fn read<S: 'static>(&self, rt: &Runtime<S>) {
-        let purpose = Purpose::paste(rt, rt.paste_target());
-        if let Some(m) = &rt.clipboard {
-            if let Some(reply) = m.answer(purpose) && self.sender.send(reply).is_ok() { (self.wake)(); }
-            return;
-        }
-        self.read_for(purpose);
-    }
     pub fn receive<S: 'static>(&self, rt: &mut Runtime<S>) -> bool {
         let mut received = self.changed.swap(false, Ordering::SeqCst);
         for reply in self.replies.try_iter() { deliver(rt, reply); received = true; }

@@ -1,14 +1,16 @@
 //! The first window has no hosts yet. Reopening the tour uses the same local controls.
 use super::{
+    bindings::Input,
     integrations::{AGENTS, AgentStatus, Installed},
     keycaps,
-    notify::{Command, Service},
+    notify::ProbeStatus,
     theme::*,
     widgets::{Pill, app_logo, pill},
     workspace::Workspace,
 };
-use rex_rune::settings::{ChromeTheme, TerminalThemeChoice};
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
+
+mod appearance;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
@@ -19,41 +21,140 @@ pub enum Page {
     Finish,
 }
 
+#[derive(Default)]
+pub(super) struct NotificationProbe {
+    serial: u64,
+    state: ProbeState,
+}
+
+#[derive(Default, PartialEq)]
+enum ProbeState {
+    #[default]
+    Unchecked,
+    Checking,
+    Checked(ProbeStatus),
+}
+
+impl NotificationProbe {
+    fn start(&mut self) -> Option<u64> {
+        if self.state == ProbeState::Checking {
+            return None;
+        }
+        self.serial = self.serial.wrapping_add(1);
+        self.state = ProbeState::Checking;
+        Some(self.serial)
+    }
+
+    pub(super) fn complete(&mut self, serial: u64, status: ProbeStatus) -> bool {
+        if self.serial != serial || self.state != ProbeState::Checking {
+            return false;
+        }
+        self.state = ProbeState::Checked(status);
+        true
+    }
+
+    fn label(&self) -> &'static str {
+        match self.state {
+            ProbeState::Unchecked => "Not checked yet",
+            ProbeState::Checking => "Checking…",
+            ProbeState::Checked(ProbeStatus::Available) => "Available",
+            ProbeState::Checked(ProbeStatus::NotFound) => "Not found",
+            ProbeState::Checked(ProbeStatus::PermissionRequired) => "Permission required",
+            ProbeState::Checked(ProbeStatus::Unavailable) => "Unavailable",
+        }
+    }
+}
+
+pub(super) fn open(s: &mut Workspace) {
+    s.onboarding_notification_probe.state = ProbeState::Unchecked;
+    s.welcome = Some(Page::Welcome);
+}
+
 fn dismiss(s: &mut Workspace, tx: &mut Tx) {
     tx.blur();
     s.welcome = None;
+    s.onboarding_notification_probe.state = ProbeState::Unchecked;
     if !s.settings.onboarded {
         s.settings.onboarded = true;
         s.save();
     }
-    s.start_hosts();
+    if s.hosts_started() {
+        s.claim_visible();
+    } else {
+        s.start_hosts();
+    }
 }
 
 fn advance(s: &mut Workspace, tx: &mut Tx) {
     let next = match s.welcome {
         Some(Page::Welcome) => Page::Appearance,
-        Some(Page::Appearance) => {
-            s.refresh_integrations();
-            s.notification_command(Command::Check);
-            Page::Integrations
-        }
+        Some(Page::Appearance) => Page::Integrations,
         Some(Page::Integrations) => Page::Migration(None),
         Some(Page::Migration(_)) => Page::Finish,
         Some(Page::Finish) => return dismiss(s, tx),
         None => return,
     };
-    tx.blur();
-    s.welcome = Some(next);
+    show_page(s, tx, next);
 }
 
 fn previous(s: &mut Workspace, tx: &mut Tx) {
-    tx.blur();
-    s.welcome = Some(match s.welcome {
+    let page = match s.welcome {
         Some(Page::Finish) => Page::Migration(None),
         Some(Page::Migration(_)) => Page::Integrations,
         Some(Page::Integrations) => Page::Appearance,
         _ => Page::Welcome,
-    });
+    };
+    show_page(s, tx, page);
+}
+
+fn show_page(s: &mut Workspace, tx: &mut Tx, page: Page) {
+    tx.blur();
+    s.welcome = Some(page);
+    if page == Page::Appearance {
+        appearance::enter(s, tx);
+    } else if page == Page::Integrations {
+        s.refresh_integrations();
+        if let Some(serial) = s.onboarding_notification_probe.start()
+            && !s.request_onboarding_notification_probe(serial)
+        {
+            s.onboarding_notification_probe
+                .complete(serial, ProbeStatus::Unavailable);
+        }
+    }
+}
+
+pub fn preview_key(s: &mut Workspace, event: &KeyEvent, pressed: bool, tx: &mut Tx) -> bool {
+    let open = s.welcome.is_some();
+    if !open && s.welcome_keys.is_empty() {
+        return false;
+    }
+    let identity = Input {
+        event,
+        code: tx.physical_key(),
+        base: tx.key_base(),
+        repeat: tx.key_repeat(),
+    }
+    .identity();
+    if !pressed {
+        let held_in_guide = s.welcome_keys.remove(&identity);
+        if open || held_in_guide {
+            // A workspace hold can end during the guide. Retire its bookkeeping
+            // without sending a release to the terminal beneath the overlay.
+            s.forwarded.remove(&identity);
+            s.bindings.consumed.remove(&identity);
+        }
+        return open || held_in_guide;
+    }
+    if tx.key_repeat() {
+        return open || s.welcome_keys.contains(&identity);
+    }
+    if open {
+        s.welcome_keys.insert(identity);
+    } else {
+        // A fresh press also retires a hold whose release happened out of focus.
+        s.welcome_keys.remove(&identity);
+    }
+    false
 }
 
 pub fn key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -73,79 +174,6 @@ fn note(label: impl Into<String>) -> El {
     text(label.into()).font(ui(14.)).color(rgb(muted())).wrap()
 }
 
-fn appearance(s: &Workspace) -> El {
-    let vertical = s.settings.vertical_tabs;
-    let chrome = s.settings.chrome_theme;
-    let paired = s.settings.terminal_theme == TerminalThemeChoice::FollowChrome;
-    col()
-        .gap(12.)
-        .child(
-            row()
-                .gap(10.)
-                .child(pill(
-                    "welcome-tabs",
-                    if vertical {
-                        "Tabs · Sidebar"
-                    } else {
-                        "Tabs · Top"
-                    },
-                    Pill::Neutral,
-                    32.,
-                    move |s, _| s.set_vertical_tabs(!vertical),
-                ))
-                .child(pill(
-                    "welcome-smaller",
-                    "−",
-                    Pill::Neutral,
-                    32.,
-                    |s, tx| s.change_ui_scale(-1, tx),
-                ))
-                .child(note(format!("Zoom {:.0}%", s.settings.ui_scale * 100.)))
-                .child(pill("welcome-larger", "+", Pill::Neutral, 32., |s, tx| {
-                    s.change_ui_scale(1, tx)
-                })),
-        )
-        .child(
-            row()
-                .gap(10.)
-                .child(pill(
-                    "welcome-chrome",
-                    &format!("Interface · {}", chrome.name()),
-                    Pill::Neutral,
-                    32.,
-                    move |s, tx| {
-                        let all = ChromeTheme::ALL;
-                        let i = all.iter().position(|c| *c == chrome).unwrap_or_default();
-                        s.set_chrome(all[(i + 1) % all.len()], tx);
-                    },
-                ))
-                .child(pill(
-                    "welcome-terminal",
-                    &format!(
-                        "Terminal · {}",
-                        Workspace::theme_label(&s.settings.terminal_theme)
-                    ),
-                    Pill::Neutral,
-                    32.,
-                    move |s, _| {
-                        let choice = if paired {
-                            TerminalThemeChoice::FollowServer
-                        } else {
-                            TerminalThemeChoice::FollowChrome
-                        };
-                        if let Err(error) =
-                            s.apply_theme_slot(super::workspace::ThemeSlot::Default, Some(choice))
-                        {
-                            s.notify(error.to_string());
-                        }
-                    },
-                )),
-        )
-        .child(note(
-            "Choose a control to change it. Zoom applies to the workspace.",
-        ))
-}
-
 fn integrations(s: &Workspace) -> El {
     let skill = match &s.integrations.status {
         AgentStatus::Ready(items) => format!(
@@ -160,14 +188,7 @@ fn integrations(s: &Workspace) -> El {
         AgentStatus::Unknown => "Not checked".into(),
         AgentStatus::Unavailable(_) => "Unavailable".into(),
     };
-    let service = match s.notification_health.service {
-        Service::Available => "Available",
-        Service::Unchecked => "Not checked yet",
-        Service::NotFound => "Not found",
-        Service::Unreachable(_) => "Unreachable",
-        Service::Rejected => "Rejected",
-        Service::Unavailable(_) => "Unavailable",
-    };
+    let service = s.onboarding_notification_probe.label();
     col()
         .gap(12.)
         .child(note(format!("Rex Agent Skill · {skill}")))
@@ -226,7 +247,7 @@ fn shortcuts(s: &Workspace) -> El {
         ("Commands", "client.palette.toggle", serde_json::Value::Null),
         ("Switch sessions", "session.switch", serde_json::Value::Null),
         (
-            "Split pane",
+            "Split right",
             "pane.split",
             serde_json::json!({"direction":"right"}),
         ),
@@ -249,7 +270,7 @@ pub fn view(s: &Workspace, page: Page) -> El {
                 "Set up this window, check integrations and learn your shortcuts. You can return here from Commands.",
             ),
         ),
-        Page::Appearance => ("Appearance", appearance(s)),
+        Page::Appearance => ("Appearance", appearance::view(s)),
         Page::Integrations => ("Integrations", integrations(s)),
         Page::Migration(i) => ("Bring your workflow", migration(s, i)),
         Page::Finish => ("Your shortcuts", shortcuts(s)),

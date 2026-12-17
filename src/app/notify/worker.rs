@@ -15,6 +15,16 @@ pub enum Command {
     Test,
 }
 
+/// What a passive onboarding check could establish on this platform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // D-Bus reports NotFound and macOS reports PermissionRequired.
+pub enum ProbeStatus {
+    Available,
+    NotFound,
+    PermissionRequired,
+    Unavailable,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Service {
     #[default]
@@ -73,7 +83,11 @@ pub(crate) enum Event {
     Lost(String),
 }
 
+pub(crate) type ProbeFuture = futures_util::future::LocalBoxFuture<'static, ProbeStatus>;
+
 pub(crate) trait Backend {
+    /// Check availability without activation, permission requests or changing delivery state.
+    fn probe(&self) -> ProbeFuture;
     /// A successful answer, plus the bus/daemon identity that owns notification ids.
     async fn ready(&mut self) -> Result<String, Service>;
     async fn send(&mut self, note: &Note, replaces: u32) -> Result<u32, Service>;
@@ -231,11 +245,19 @@ pub struct Outbox {
     pub attempts: Vec<Note>,
     pub owner: Option<String>,
     pub(super) next_id: u32,
+    pub(super) probe_calls: std::cell::Cell<usize>,
+    pub(super) ready_calls: usize,
 }
 
 #[cfg(test)]
 impl Backend for Outbox {
+    fn probe(&self) -> ProbeFuture {
+        self.probe_calls.set(self.probe_calls.get() + 1);
+        Box::pin(std::future::pending())
+    }
+
     async fn ready(&mut self) -> Result<String, Service> {
+        self.ready_calls += 1;
         if let Some(error) = self.failure.take() {
             return Err(error);
         }

@@ -85,6 +85,9 @@ pub struct Workspace {
     pub active: usize,
     pub terminals: HashMap<(HostId, String), Term>,
     pub welcome: Option<super::onboarding::Page>,
+    /// Holds that began in Welcome, including controls Rune activates itself.
+    pub(super) welcome_keys: HashSet<super::bindings::Identity>,
+    pub(super) onboarding_notification_probe: super::onboarding::NotificationProbe,
     pub panel: Option<Panel>,
     pub notices: Vec<Notice>,
     next_notice: u64,
@@ -311,6 +314,8 @@ impl Workspace {
             images: None,
             options,
             welcome: (!settings.onboarded).then_some(super::onboarding::Page::Welcome),
+            welcome_keys: HashSet::new(),
+            onboarding_notification_probe: Default::default(),
             settings,
             settings_path: path,
             #[cfg(test)]
@@ -795,7 +800,7 @@ impl Workspace {
     /// do: once per pane while this window has focus, and again each time it comes forward.
     /// Another client taking a pane back is left alone until then (or until input here).
     pub fn claim_visible(&mut self) {
-        if !self.window_focused {
+        if !self.window_focused || self.welcome.is_some() {
             return;
         }
         let model = &self.hosts[self.active].model;

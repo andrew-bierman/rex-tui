@@ -14,6 +14,46 @@ fn note(window: &str, kind: Kind) -> Note {
     }
 }
 
+impl Session for Outbox {
+    fn identity(&self) -> Option<String> {
+        self.owner.clone()
+    }
+
+    async fn event(&mut self) -> Event {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn onboarding_probe_uses_its_own_backend_call_and_preserves_live_ids() {
+    use crate::app::{placeholder, view};
+
+    let handle =
+        rune::App::new(rune::AppSpec::new("Rex", (640., 480.), placeholder, view)).handle();
+    let (sender, receiver) = Notifier::channel();
+    let activity = note("one", Kind::Activity(Blocked));
+    assert!(sender.send(Command::Send(activity.clone())));
+    assert!(sender.send(Command::Test));
+    assert!(sender.requests.send(Request::OnboardingProbe(42)).is_ok());
+    assert!(sender.send(Command::Send(activity)));
+    drop(sender);
+
+    let mut desktop = Outbox::default();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        run(receiver, handle, &mut desktop),
+    )
+    .await
+    .expect("a pending onboarding probe does not block notification delivery");
+
+    assert_eq!(desktop.probe_calls.get(), 1);
+    assert_eq!(desktop.ready_calls, 3, "only deliveries call ready");
+    assert!(desktop.closed.is_empty());
+    assert_eq!(desktop.sent.len(), 3);
+    assert_eq!(desktop.sent[1].0.kind, Kind::Test);
+    assert_eq!((desktop.sent[2].1, desktop.sent[2].2), (1, 1));
+}
+
 #[test]
 fn a_refused_close_is_not_trouble_but_an_unanswered_one_is() {
     let n = note("one", Kind::Activity(Blocked));
