@@ -67,7 +67,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # TCP keepalive and user timeout, so a silently dropped connection fails and reconnects.
 socket2 = { version = "0.6", features = ["all"] }
-tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync", "fs", "io-util", "process"] }
+tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync", "fs", "io-util", "process", "signal"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 libc = "0.2"
 ring = "0.17"
@@ -91,6 +91,10 @@ required-features = ["ui"]
 [[bin]]
 name = "rex-probe"
 path = "src/bin/probe.rs"
+
+[[bin]]
+name = "rex-attach"
+path = "src/bin/rex_attach.rs"
 
 [[bin]]
 name = "rex-workspace-probe"
