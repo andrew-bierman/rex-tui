@@ -14,6 +14,7 @@ use rune_kit::Switch;
 use sha2::{Digest, Sha256};
 use std::{
     env,
+    fmt::Write as _,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -46,15 +47,21 @@ fn on_path(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 }
 
 pub(super) fn resolve(path: Option<&str>) -> Option<PathBuf> {
+    resolve_with(path, || {
+        env::var_os("PATH")
+            .and_then(|dirs| on_path(env::split_paths(&dirs)))
+            .or_else(|| {
+                rex_rune::platform::tools::off_path(&format!("rex{}", env::consts::EXE_SUFFIX))
+                    .filter(|p| candidate(p))
+            })
+    })
+}
+
+fn resolve_with(path: Option<&str>, discover: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     if let Some(path) = path {
         return Some(PathBuf::from(path)).filter(|p| candidate(p));
     }
-    env::var_os("PATH")
-        .and_then(|dirs| on_path(env::split_paths(&dirs)))
-        .or_else(|| {
-            rex_rune::platform::tools::off_path(&format!("rex{}", env::consts::EXE_SUFFIX))
-                .filter(|p| candidate(p))
-        })
+    discover()
 }
 
 // Only parse a small JSON reply, never presenting stderr or arbitrary diagnostic text.
@@ -127,11 +134,26 @@ async fn inspect(path: Option<PathBuf>) -> Report {
     report
 }
 
+#[cfg(test)]
+pub(super) type ProbeUpdate = Box<dyn FnOnce(&mut Workspace, &mut rune::Tx) + Send>;
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct ProbeFixture {
+    pub search_dir: PathBuf,
+    pub updates: flume::Sender<ProbeUpdate>,
+}
+
 impl Workspace {
     pub(super) fn check_rex_cli(&mut self) {
-        if cfg!(test) || self.developer.checking {
+        if self.developer.checking {
             return;
         }
+        #[cfg(test)]
+        let Some(fixture) = self.developer_probe_fixture.clone() else {
+            return;
+        };
+        #[cfg(not(test))]
         let handle = self.handle.clone();
         let path = self.settings.rex_cli_path.clone();
         self.developer = Report {
@@ -141,16 +163,25 @@ impl Workspace {
         if std::thread::Builder::new()
             .name("rex-version".into())
             .spawn(move || {
+                #[cfg(not(test))]
+                let executable = resolve(path.as_deref());
+                #[cfg(test)]
+                let executable = resolve_with(path.as_deref(), || {
+                    on_path(std::iter::once(fixture.search_dir))
+                });
                 let result = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .map(|rt| rt.block_on(inspect(resolve(path.as_deref()))));
-                handle.update(move |s, _| {
-                    s.developer = result.unwrap_or_else(|_| Report {
+                    .map(|rt| rt.block_on(inspect(executable)))
+                    .unwrap_or_else(|_| Report {
                         failed: true,
                         ..Default::default()
-                    })
-                });
+                    });
+                let update = move |s: &mut Workspace, _: &mut rune::Tx| s.developer = result;
+                #[cfg(not(test))]
+                handle.update(update);
+                #[cfg(test)]
+                let _ = fixture.updates.send(Box::new(update));
             })
             .is_err()
         {
@@ -191,6 +222,28 @@ fn field(key: &str, label: &str, value: Option<&str>) -> El {
         .help(format!("Copy {label}"))
     });
     fact(label, value.unwrap_or("Not available"), copy)
+}
+
+fn local_socket_uri(endpoint: &str) -> Option<String> {
+    let path = endpoint.strip_prefix("unix://")?;
+    if !local::supports_unix_sockets()
+        || !path.starts_with('/')
+        || matches!(path.rsplit('/').next(), Some("" | "." | ".."))
+        || path.contains(['?', '#'])
+        || path.chars().any(char::is_control)
+    {
+        return None;
+    }
+    // Rune attaches using the literal suffix. URI consumers decode the path once.
+    let mut uri = String::from("unix://");
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            write!(uri, "%{byte:02X}").expect("writing to String succeeds");
+        }
+    }
+    Some(uri)
 }
 
 pub fn section(s: &Workspace) -> El {
@@ -246,42 +299,39 @@ pub fn section(s: &Workspace) -> El {
                 );
             }),
         ),
+        field("developer-path", "Path", r.path.as_deref()),
+        field("developer-version", "Version", r.version.as_deref()),
     ];
     if r.path.is_some() {
         rows.extend([
-            field("developer-path", "Path", r.path.as_deref()),
-            field("developer-version", "Version", r.version.as_deref()),
             field("developer-revision", "API revision", r.api.as_deref()),
             field("developer-commit", "Commit", r.commit.as_deref()),
-            field("developer-hash", "SHA-256", r.digest.as_deref()),
         ]);
-        if s.settings.developer_mode {
-            rows.push(field(
-                "developer-size",
-                "Executable size",
-                r.size.as_deref(),
-            ));
-        }
     }
-    // Only local sockets belong here. Never show a remote URL or its credentials.
+    rows.push(field("developer-hash", "SHA-256", r.digest.as_deref()));
+    if s.settings.developer_mode {
+        rows.push(field(
+            "developer-size",
+            "Executable size",
+            r.size.as_deref(),
+        ));
+    }
     let endpoint = s
         .settings
         .hosts
         .get(s.active)
-        .map(|h| h.endpoint.as_str())
-        .filter(|p| {
-            local::supports_unix_sockets()
-                && p.starts_with("unix:///")
-                && !p.contains(['?', '#'])
-                && !p.chars().any(char::is_control)
-        });
+        .and_then(|h| local_socket_uri(&h.endpoint));
     kit::page([
         mode,
         kit::section("Rex CLI", [card(rows)]),
         kit::section(
             "Local API",
             [
-                card([field("developer-endpoint", "Active host socket", endpoint)]),
+                card([field(
+                    "developer-endpoint",
+                    "Active host socket",
+                    endpoint.as_deref(),
+                )]),
                 kit::footnote("Only a local Unix socket can be copied here."),
             ],
         ),
