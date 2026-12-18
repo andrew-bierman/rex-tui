@@ -1,22 +1,26 @@
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+#[cfg(unix)]
 use futures_util::StreamExt;
 use rex_rune::{
     terminal::{ApcParser, Part},
     transport, wire,
 };
+#[cfg(unix)]
 use rexrs::api::Layout;
 use serde_json::{Value, json};
-use std::{
-    io::Write,
-    os::fd::RawFd,
-    time::Duration,
-};
+#[cfg(unix)]
+use std::{io::Write, os::fd::RawFd, time::Duration};
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
+#[cfg(unix)]
 use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Parser, Debug, PartialEq)]
-#[command(name = "rex-attach", about = "Attach a terminal directly to a Rex block")]
+#[command(
+    name = "rex-attach",
+    about = "Attach a terminal directly to a Rex block"
+)]
 struct Cli {
     /// Rex server endpoint (unix://..., https://..., ssh://...). Defaults to the local server.
     #[arg(short = 'S', long = "server")]
@@ -39,11 +43,13 @@ struct Cli {
     cwd: Option<String>,
 }
 
+#[cfg(unix)]
 struct RawModeGuard {
     fd: RawFd,
     original: Option<libc::termios>,
 }
 
+#[cfg(unix)]
 impl RawModeGuard {
     fn enter(fd: RawFd) -> Result<Self> {
         let is_tty = unsafe { libc::isatty(fd) } == 1;
@@ -66,6 +72,7 @@ impl RawModeGuard {
     }
 }
 
+#[cfg(unix)]
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
         if let Some(original) = &self.original {
@@ -114,6 +121,7 @@ impl Utf8InputBuffer {
     }
 }
 
+#[cfg(unix)]
 fn query_winsize() -> (u16, u16) {
     let mut ws = unsafe { std::mem::zeroed::<libc::winsize>() };
     let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
@@ -124,6 +132,7 @@ fn query_winsize() -> (u16, u16) {
     }
 }
 
+#[cfg(unix)]
 fn shell_layout(cwd: Option<&str>) -> Layout {
     let layout = Layout::shell();
     match cwd {
@@ -135,14 +144,13 @@ fn shell_layout(cwd: Option<&str>) -> Layout {
 fn extract_focused_block(view: &Value) -> Option<String> {
     let active_window_id = view.get("active_window_id").and_then(Value::as_str);
     let windows = view.get("windows").and_then(Value::as_array)?;
-    if let Some(active_id) = active_window_id {
-        if let Some(block_id) = windows
+    if let Some(active_id) = active_window_id
+        && let Some(block_id) = windows
             .iter()
             .find(|w| w.get("window_id").and_then(Value::as_str) == Some(active_id))
             .and_then(|w| w.get("focused_block_id").and_then(Value::as_str))
-        {
-            return Some(block_id.to_owned());
-        }
+    {
+        return Some(block_id.to_owned());
     }
     windows
         .iter()
@@ -150,6 +158,7 @@ fn extract_focused_block(view: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+#[cfg(unix)]
 async fn resolve_or_create_target(
     control: &mut transport::Client,
     cli: &Cli,
@@ -217,11 +226,7 @@ async fn resolve_or_create_target(
                 .get("focused_block_id")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned)
-                .or_else(|| {
-                    created
-                        .get("view")
-                        .and_then(extract_focused_block)
-                })
+                .or_else(|| created.get("view").and_then(extract_focused_block))
         } else {
             attached.get("view").and_then(extract_focused_block)
         };
@@ -271,6 +276,7 @@ async fn resolve_or_create_target(
     Ok((session_id, block_id))
 }
 
+#[cfg(unix)]
 async fn send_resize(
     control: &mut transport::Client,
     session_id: &str,
@@ -295,6 +301,7 @@ async fn send_resize(
     Ok(())
 }
 
+#[cfg(unix)]
 fn spawn_stdin_reader() -> tokio::sync::mpsc::UnboundedReceiver<Vec<u8>> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
@@ -325,6 +332,7 @@ fn spawn_stdin_reader() -> tokio::sync::mpsc::UnboundedReceiver<Vec<u8>> {
     rx
 }
 
+#[cfg(unix)]
 fn write_output(stdout: &mut std::io::Stdout, bytes: &[u8]) -> Result<()> {
     stdout.write_all(bytes)?;
     stdout.flush()?;
@@ -343,22 +351,18 @@ fn child_exit_code(meta: &Value) -> Option<i32> {
 }
 
 fn normalize_endpoint(raw: String) -> String {
-    if raw.starts_with("unix://") {
-        if let Ok(parsed) = url::Url::parse(&raw) {
-            if let Ok(path) = parsed.to_file_path() {
-                return format!("unix://{}", path.display());
-            }
-        }
+    if raw.starts_with("unix://")
+        && let Ok(parsed) = url::Url::parse(&raw)
+        && let Ok(path) = parsed.to_file_path()
+    {
+        return format!("unix://{}", path.display());
     }
     raw
 }
 
+#[cfg(unix)]
 async fn run(cli: Cli) -> Result<i32> {
-    let endpoint = normalize_endpoint(
-        cli.server
-            .clone()
-            .unwrap_or_else(transport::local_endpoint),
-    );
+    let endpoint = normalize_endpoint(cli.server.clone().unwrap_or_else(transport::local_endpoint));
     let _tunnel = rex_rune::ssh::Tunnel::for_endpoint(&endpoint).await?;
     let endpoint = _tunnel
         .as_ref()
@@ -402,9 +406,10 @@ async fn run(cli: Cli) -> Result<i32> {
 
     let mut snapshot = wire::SnapshotBuffer::default();
     let tail = loop {
-        let frame = tokio::time::timeout(Duration::from_secs(10), wire::next_binary(&mut data_socket))
-            .await
-            .context("timed out waiting for Rex terminal snapshot")??;
+        let frame =
+            tokio::time::timeout(Duration::from_secs(10), wire::next_binary(&mut data_socket))
+                .await
+                .context("timed out waiting for Rex terminal snapshot")??;
         if let Some((_terminal, tail)) = snapshot.push(&frame)? {
             break tail;
         }
@@ -434,10 +439,10 @@ async fn run(cli: Cli) -> Result<i32> {
 
     let _raw_guard = RawModeGuard::enter(libc::STDIN_FILENO)?;
     let mut stdout = std::io::stdout();
-    if let Some(content) = formatted.get("content").and_then(Value::as_str) {
-        if !content.is_empty() {
-            write_output(&mut stdout, content.as_bytes())?;
-        }
+    if let Some(content) = formatted.get("content").and_then(Value::as_str)
+        && !content.is_empty()
+    {
+        write_output(&mut stdout, content.as_bytes())?;
     }
 
     let mut apc = ApcParser::new(welcome.nonce);
@@ -534,6 +539,7 @@ async fn run(cli: Cli) -> Result<i32> {
     Ok(exit_code)
 }
 
+#[cfg(unix)]
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let code = tokio::runtime::Builder::new_current_thread()
@@ -541,6 +547,11 @@ fn main() -> Result<()> {
         .build()?
         .block_on(run(cli))?;
     std::process::exit(code);
+}
+
+#[cfg(not(unix))]
+fn main() -> Result<()> {
+    bail!("rex-attach is only supported on Unix systems");
 }
 
 #[cfg(test)]
@@ -598,7 +609,10 @@ mod tests {
                 Part::Output(b"after".to_vec()),
             ]
         );
-        assert_eq!(child_exit_code(&json!({"type": "child_exited", "exit_code": 7})), Some(7));
+        assert_eq!(
+            child_exit_code(&json!({"type": "child_exited", "exit_code": 7})),
+            Some(7)
+        );
         Ok(())
     }
 
