@@ -76,11 +76,13 @@ jobs:
           for dir in raw-artifacts/rex-tui-portable-*; do
             cp "$dir"/* target/distrib/
           done
+          # Write the combined manifest outside target/distrib so shell redirection
+          # does not create an empty *dist-manifest.json before cargo-dist scans it.
           "$dist_tool" build --artifacts global \
             --tag "rex-tui-v$VERSION" \
-            --output-format json > target/distrib/dist-manifest.json
+            --output-format json > target/dist-manifest.json
           python3 scripts/checksum-tui-powershell-installer.py \
-            target/distrib/rex-tui-installer.ps1 target/distrib/dist-manifest.json
+            target/distrib/rex-tui-installer.ps1 target/dist-manifest.json
           sh -n target/distrib/rex-tui-installer.sh
       - name: Assemble release assets and checksums
         run: |
