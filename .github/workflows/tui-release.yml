@@ -46,6 +46,10 @@ jobs:
   assemble:
     needs: [validate, portable, arch-package]
     runs-on: ubuntu-24.04
+    env:
+      DIST_VERSION: 0.34.0
+      DIST_SHA256: 7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5
+      VERSION: ${{ needs.validate.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,9 +59,33 @@ jobs:
           pattern: rex-tui-*
           path: raw-artifacts
           merge-multiple: false
+      - name: Build verified shell and PowerShell installers
+        shell: bash
+        run: |
+          dist_config_version=$(python3 -c 'import tomllib; print(tomllib.load(open("dist-workspace.toml", "rb"))["dist"]["cargo-dist-version"])')
+          test "$DIST_VERSION" = "$dist_config_version"
+          mkdir -p target/dist-tool target/distrib
+          tool="cargo-dist-x86_64-unknown-linux-gnu"
+          archive="$tool.tar.xz"
+          curl --proto '=https' --tlsv1.2 -fsSLo "target/dist-tool/$archive" \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v$DIST_VERSION/$archive"
+          printf '%s  %s\n' "$DIST_SHA256" "target/dist-tool/$archive" | sha256sum --check --strict
+          tar -xJf "target/dist-tool/$archive" -C target/dist-tool
+          dist_tool="$PWD/target/dist-tool/$tool/dist"
+          "$dist_tool" --version
+          for dir in raw-artifacts/rex-tui-portable-*; do
+            cp "$dir"/* target/distrib/
+          done
+          "$dist_tool" build --artifacts global \
+            --tag "rex-tui-v$VERSION" \
+            --output-format json > target/distrib/dist-manifest.json
+          python3 scripts/checksum-tui-powershell-installer.py \
+            target/distrib/rex-tui-installer.ps1 target/distrib/dist-manifest.json
+          sh -n target/distrib/rex-tui-installer.sh
       - name: Assemble release assets and checksums
         run: |
-          python3 scripts/assemble-tui-release.py raw-artifacts release-assets
+          python3 scripts/assemble-tui-release.py raw-artifacts release-assets \
+            --installers-dir target/distrib
           (cd release-assets && sha256sum --check --strict SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -76,14 +104,20 @@ jobs:
         with:
           name: rex-tui-release-assets
           path: release-assets
-      - name: Create GitHub prerelease
+      - name: Create GitHub release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          gh release create "$GITHUB_REF_NAME" release-assets/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --prerelease \
-            --title "rex-tui $VERSION preview" \
+          args=(
+            --repo "$GITHUB_REPOSITORY"
+            --verify-tag
             --generate-notes
+          )
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease --title "rex-tui $VERSION preview")
+          else
+            args+=(--latest --title "rex-tui v$VERSION")
+          fi
+          gh release create "$GITHUB_REF_NAME" release-assets/* "${args[@]}"
