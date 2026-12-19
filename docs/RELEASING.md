@@ -26,13 +26,15 @@ desktop client.
    page by selecting **Run workflow** and selecting `master`. Record the
    run URL and check that its full head SHA matches the merged candidate.
    Require successful validation, packaging and assembly, with publishing
-   skipped. Assembly checks each producer’s inventory and any portable
-   checksum sidecars before writing the shared bundle. Download
+   skipped. Assembly builds the `cargo-dist` shell and PowerShell installers
+   (`rex-tui-installer.sh` and checksum-patched `rex-tui-installer.ps1`), checks
+   each producer’s inventory and portable checksum sidecars, and verifies the
+   installer checksums before writing the shared bundle. Download
    `rex-tui-release-assets` into a clean directory and run
    `sha256sum --check --strict SHA256SUMS` there. Confirm that `SHA256SUMS`
-   lists exactly the five portable archives and the Arch package derived
-   from `tui/PKGBUILD`. The directory should contain those six packages and
-   `SHA256SUMS`. Retain the six digests and original checksum file.
+   lists the five portable archives, the Arch package derived from
+   `tui/PKGBUILD`, and both installers (`rex-tui-installer.sh` and
+   `rex-tui-installer.ps1`). Retain the digests and original checksum file.
    The release should carry the matching TUI and backend from the
    same revision, and Linux portable archives must meet the glibc 2.35
    baseline.
@@ -40,14 +42,19 @@ desktop client.
 ## Tag, verify, and update the install guide
 
 1. The authorized operator tags the rehearsed default-branch commit and
-   pushes that tag to the fork. The tag workflow rebuilds the six packages
-   and publishes a GitHub prerelease with `SHA256SUMS`. Check the workflow’s
-   tag, commit, and conclusion before linking the release.
+   pushes that tag to the fork. The tag workflow rebuilds the six packages,
+   generates the shell and PowerShell installers, and publishes a GitHub
+   release with `SHA256SUMS`. Stable `rex-tui-vX.Y.Z` tags publish a normal
+   release marked latest (so `/releases/latest` resolves); prerelease tags
+   containing a hyphen (for example `rex-tui-vX.Y.Z-rc.1`) publish as a
+   prerelease. Check the workflow’s tag, commit, and conclusion before linking
+   the release.
 2. Check that the release has Linux x86-64 and ARM64 tarballs, macOS Intel and
-   Apple Silicon tarballs, a Windows x64 ZIP, an Arch x86-64 package, and
-   `SHA256SUMS`. Download them into a clean scratch directory on disk and
-   run `sha256sum -c SHA256SUMS` from that directory. Confirm the six package
-   digests and the checksum file digest against the GitHub release metadata.
+   Apple Silicon tarballs, a Windows x64 ZIP, an Arch x86-64 package,
+   `rex-tui-installer.sh`, `rex-tui-installer.ps1`, and `SHA256SUMS`. Download
+   them into a clean scratch directory on disk and run `sha256sum -c SHA256SUMS`
+   from that directory. Confirm the package and installer digests and the
+   checksum file digest against the GitHub release metadata.
    If verification fails, keep the existing install instructions and
    resolve the failure before directing people to the candidate.
 3. Follow the [receipt capture steps](../tui/README.md#releases-and-upstream-sync)

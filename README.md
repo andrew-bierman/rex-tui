@@ -98,7 +98,7 @@ are opt-in. See the [keyboard and settings guide](tui/README.md#controls).
 
 ## Roadmap
 
-The roadmap takes its cues from the official [Rex for Mac actions](https://www.superlogical.com/rex/docs/reference/mac-actions) and [settings](https://www.superlogical.com/rex/docs/reference/mac-settings). Keyboard workflows come first. Changes to the published preview are verified in private Foot against disposable Rex sessions.
+See [ROADMAP.md](ROADMAP.md) for current release, distribution, and workspace milestones. The roadmap takes its cues from the official [Rex for Mac actions](https://www.superlogical.com/rex/docs/reference/mac-actions) and [settings](https://www.superlogical.com/rex/docs/reference/mac-settings). Keyboard workflows come first. Changes to the published preview are verified in private Foot against disposable Rex sessions.
 
 | Area | What’s planned |
 | --- | --- |

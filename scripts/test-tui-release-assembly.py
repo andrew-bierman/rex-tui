@@ -46,14 +46,37 @@ class ReleaseAssembly(unittest.TestCase):
             self.portable[target] = archive
         self.linux = self.portable["x86_64-unknown-linux-gnu"]
 
-    def assemble(self):
+    def assemble(self, installers_dir=None):
+        command = [sys.executable, ASSEMBLER, self.raw, self.output]
+        if installers_dir is not None:
+            command.extend(["--installers-dir", installers_dir])
         return subprocess.run(
-            [sys.executable, ASSEMBLER, self.raw, self.output],
+            command,
             cwd=self.root, capture_output=True, text=True,
         )
 
-    def assert_refused(self, diagnostic):
-        result = self.assemble()
+    def make_installers(self):
+        installers = self.root / "installers"
+        installers.mkdir()
+        unix_digests = "\n".join(
+            f'_checksum_value="{hashlib.sha256(path.read_bytes()).hexdigest()}"'
+            for target, path in self.portable.items()
+            if PORTABLE[target] == "tar.xz"
+        )
+        win_digest = hashlib.sha256(
+            self.portable["x86_64-pc-windows-msvc"].read_bytes()
+        ).hexdigest()
+        shell = installers / "rex-tui-installer.sh"
+        shell.write_text(f"#!/bin/sh\n{unix_digests}\n", encoding="utf-8")
+        ps1 = installers / "rex-tui-installer.ps1"
+        ps1.write_text(
+            f'$rex_tui_checksums = @{{"rex-tui-x86_64-pc-windows-msvc.zip" = "{win_digest}"}}\n',
+            encoding="utf-8",
+        )
+        return installers, shell, ps1
+
+    def assert_refused(self, diagnostic, installers_dir=None):
+        result = self.assemble(installers_dir=installers_dir)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(diagnostic, result.stderr)
         self.assertFalse(self.output.exists())
@@ -112,6 +135,35 @@ class ReleaseAssembly(unittest.TestCase):
     def test_arch_version_must_match_manifest(self):
         self.pkgbuild.write_text("pkgver=0.1.4\npkgrel=2\n")
         self.assert_refused("does not match")
+
+    def test_complete_set_with_installers(self):
+        installers, shell, ps1 = self.make_installers()
+        result = self.assemble(installers_dir=installers)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = {
+            path.name: path.read_bytes()
+            for path in [self.arch, *self.portable.values(), shell, ps1]
+        }
+        self.assertEqual({path.name for path in self.output.iterdir()}, expected.keys() | {"SHA256SUMS"})
+        sums = (self.output / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(sums, [
+            f"{hashlib.sha256(expected[name]).hexdigest()}  {name}" for name in sorted(expected)
+        ])
+
+    def test_missing_installer_refused(self):
+        installers, shell, _ = self.make_installers()
+        shell.unlink()
+        self.assert_refused("missing installer", installers_dir=installers)
+
+    def test_unpatched_powershell_installer_refused(self):
+        installers, _, ps1 = self.make_installers()
+        ps1.write_text("# unpatched\n", encoding="utf-8")
+        self.assert_refused("missing patched SHA-256 verification", installers_dir=installers)
+
+    def test_shell_installer_missing_checksum_refused(self):
+        installers, shell, _ = self.make_installers()
+        shell.write_text("#!/bin/sh\necho incomplete\n", encoding="utf-8")
+        self.assert_refused("missing verified SHA-256", installers_dir=installers)
 
 
 if __name__ == "__main__":
