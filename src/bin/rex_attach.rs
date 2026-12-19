@@ -1,11 +1,12 @@
-use anyhow::{Context, Result, bail};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{Result, bail};
 use clap::Parser;
 #[cfg(unix)]
 use futures_util::StreamExt;
-use rex_rune::{
-    terminal::{ApcParser, Part},
-    transport, wire,
-};
+use rex_rune::terminal::{ApcParser, Part};
+#[cfg(unix)]
+use rex_rune::{transport, wire};
 #[cfg(unix)]
 use rexrs::api::Layout;
 use serde_json::{Value, json};
