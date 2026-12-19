@@ -4,11 +4,13 @@ use anyhow::{Result, bail};
 use clap::Parser;
 #[cfg(unix)]
 use futures_util::StreamExt;
+#[cfg(any(unix, test))]
 use rex_rune::terminal::{ApcParser, Part};
 #[cfg(unix)]
 use rex_rune::{transport, wire};
 #[cfg(unix)]
 use rexrs::api::Layout;
+#[cfg(any(unix, test))]
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::{io::Write, os::fd::RawFd, time::Duration};
@@ -84,11 +86,13 @@ impl Drop for RawModeGuard {
     }
 }
 
+#[cfg(any(unix, test))]
 #[derive(Default)]
 struct Utf8InputBuffer {
     pending: Vec<u8>,
 }
 
+#[cfg(any(unix, test))]
 impl Utf8InputBuffer {
     fn push(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
@@ -142,6 +146,7 @@ fn shell_layout(cwd: Option<&str>) -> Layout {
     }
 }
 
+#[cfg(any(unix, test))]
 fn extract_focused_block(view: &Value) -> Option<String> {
     let active_window_id = view.get("active_window_id").and_then(Value::as_str);
     let windows = view.get("windows").and_then(Value::as_array)?;
@@ -340,6 +345,7 @@ fn write_output(stdout: &mut std::io::Stdout, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(unix, test))]
 fn child_exit_code(meta: &Value) -> Option<i32> {
     if meta.get("type").and_then(Value::as_str) == Some("child_exited") {
         return meta
@@ -351,6 +357,7 @@ fn child_exit_code(meta: &Value) -> Option<i32> {
     None
 }
 
+#[cfg(any(unix, test))]
 fn normalize_endpoint(raw: String) -> String {
     if raw.starts_with("unix://")
         && let Ok(parsed) = url::Url::parse(&raw)
