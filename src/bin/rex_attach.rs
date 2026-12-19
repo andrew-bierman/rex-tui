@@ -357,7 +357,7 @@ fn child_exit_code(meta: &Value) -> Option<i32> {
     None
 }
 
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 fn normalize_endpoint(raw: String) -> String {
     if raw.starts_with("unix://")
         && let Ok(parsed) = url::Url::parse(&raw)
@@ -636,6 +636,7 @@ mod tests {
         assert_eq!(extract_focused_block(&view).as_deref(), Some("b2"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn normalize_endpoint_decodes_percent_encoded_unix_socket_paths() {
         assert_eq!(
