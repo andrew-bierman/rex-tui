@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the Rex TUI producer artifacts and assemble the six release packages."""
+"""Validate the Rex TUI producer artifacts and assemble release packages and installers."""
 
 import argparse
 import hashlib
@@ -15,6 +15,7 @@ PORTABLE = {
     "aarch64-apple-darwin": "tar.xz",
     "x86_64-pc-windows-msvc": "zip",
 }
+INSTALLERS = ("rex-tui-installer.sh", "rex-tui-installer.ps1")
 
 
 def arch_filename():
@@ -54,7 +55,39 @@ def validate_producer(directory, package, manifest):
     return payload, digest
 
 
-def assemble(raw, output):
+def validate_installers(directory, digests_by_name):
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"expected an installers directory: {directory}")
+    installers = []
+    for name in INSTALLERS:
+        path = directory / name
+        if not path.exists():
+            raise ValueError(f"missing installer: {path}")
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"expected a regular file: {path}")
+        if path.stat().st_size == 0:
+            raise ValueError(f"empty file: {path}")
+        text = path.read_text(encoding="utf-8")
+        if name == "rex-tui-installer.sh":
+            for target, extension in PORTABLE.items():
+                if extension != "tar.xz":
+                    continue
+                archive = f"rex-tui-{target}.{extension}"
+                expected = digests_by_name[archive]
+                if expected not in text:
+                    raise ValueError(f"{name} is missing verified SHA-256 for {archive}")
+        elif name == "rex-tui-installer.ps1":
+            archive = "rex-tui-x86_64-pc-windows-msvc.zip"
+            expected = digests_by_name[archive]
+            if "$rex_tui_checksums" not in text or expected not in text:
+                raise ValueError(f"{name} is missing patched SHA-256 verification for {archive}")
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        installers.append((path, digest))
+    return installers
+
+
+def assemble(raw, output, installers_dir=None):
     expected = {
         f"rex-tui-portable-{target}": (f"rex-tui-{target}.{extension}", f"{target}-dist-manifest.json")
         for target, extension in PORTABLE.items()
@@ -76,6 +109,10 @@ def assemble(raw, output):
             raise ValueError(f"expected a producer directory: {directory}")
         payloads.append(validate_producer(directory, package, manifest))
 
+    if installers_dir is not None:
+        digests_by_name = {payload.name: digest for payload, digest in payloads}
+        payloads.extend(validate_installers(installers_dir, digests_by_name))
+
     output.mkdir()
     with (output / "SHA256SUMS").open("w", encoding="ascii") as sums:
         for payload, digest in sorted(payloads, key=lambda entry: entry[0].name):
@@ -87,9 +124,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("raw", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--installers-dir", type=Path, default=None)
     args = parser.parse_args()
     try:
-        assemble(args.raw, args.output)
+        assemble(args.raw, args.output, installers_dir=args.installers_dir)
     except (OSError, ValueError) as error:
         parser.exit(1, f"release assembly: {error}\n")
 

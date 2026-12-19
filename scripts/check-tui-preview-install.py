@@ -17,6 +17,7 @@ PLATFORMS = {
     "Windows x64": "x86_64-pc-windows-msvc",
     "Arch Linux and Omarchy x86-64": None,
 }
+OPTIONAL_INSTALLERS = {"rex-tui-installer.sh", "rex-tui-installer.ps1"}
 
 
 def documented_commands(install):
@@ -51,11 +52,17 @@ def expected_command(target, download_url, version, assets):
 
 def check(readme, manifest_dir):
     install, = re.findall(r"^## Install\n(.*?)(?=^## |\Z)", readme, re.MULTILINE | re.DOTALL)
-    tag, = re.findall(rf"{re.escape(RELEASES)}/tag/(rex-tui-v\d+\.\d+\.\d+)\)", install)
+    tag, = re.findall(rf"{re.escape(RELEASES)}/tag/(rex-tui-v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\)", install)
     download_url = f"{RELEASES}/download/{tag}"
     manifest = json.loads((manifest_dir / f"{tag}.json").read_text(encoding="utf-8"))
-    if manifest["tag_name"] != tag or manifest["prerelease"] is not True:
-        raise ValueError(f"{tag} must be a published prerelease")
+    is_prerelease_tag = "-" in tag.removeprefix("rex-tui-v")
+    if (
+        manifest["tag_name"] != tag
+        or manifest.get("draft") is True
+        or not isinstance(manifest.get("prerelease"), bool)
+        or (is_prerelease_tag and manifest["prerelease"] is not True)
+    ):
+        raise ValueError(f"{tag} must match a published GitHub release")
 
     assets = {asset["name"]: asset["digest"] for asset in manifest["assets"]}
     if len(assets) != len(manifest["assets"]):
@@ -79,12 +86,18 @@ def check(readme, manifest_dir):
             raise ValueError(f"{platform}: expected the published {asset} install command")
         expected_assets.add(asset)
 
-    expected_urls = {f"{download_url}/{name}" for name in expected_assets | {"SHA256SUMS"}}
-    actual_urls = re.findall(r"https://[^\s)]+/releases/download/[^\s)]+", install)
-    if len(actual_urls) != len(expected_urls) or set(actual_urls) != expected_urls:
-        raise ValueError("Install must link each published asset and SHA256SUMS exactly once")
-    if expected_assets != checksums.keys():
+    extra_assets = checksums.keys() - expected_assets
+    if not extra_assets.issubset(OPTIONAL_INSTALLERS) or not expected_assets.issubset(checksums.keys()):
         raise ValueError("Documented platform packages and published assets disagree")
+    expected_urls = {f"{download_url}/{name}" for name in expected_assets | {"SHA256SUMS"}}
+    optional_urls = {f"{download_url}/{name}" for name in extra_assets}
+    actual_urls = re.findall(r"https://[^\s)]+/releases/download/[^\s)]+", install)
+    if (
+        len(actual_urls) != len(set(actual_urls))
+        or not expected_urls.issubset(actual_urls)
+        or not set(actual_urls).issubset(expected_urls | optional_urls)
+    ):
+        raise ValueError("Install must link each published asset and SHA256SUMS exactly once")
     return tag
 
 
