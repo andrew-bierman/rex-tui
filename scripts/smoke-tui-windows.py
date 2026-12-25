@@ -19,6 +19,7 @@ import time
 import zipfile
 
 from tui_https_fixture import rex_server, test_certificate, tls_relay
+from tui_screen import Screen
 
 
 def wait_for(check, label, seconds=20):
@@ -80,24 +81,27 @@ def exercise_conpty(frontend, root, profile, sessions, env):
         env=env, dimensions=(30, 120), backend=Backend.ConPTY,
     )
     chunks = deque(maxlen=1500)
+    # Only the reader feeds the screen; the main thread only looks at it.
+    screen = Screen(30, 120)
 
     def collect():
         try:
             while terminal.isalive():
-                chunks.append(terminal.read(4096))
+                data = terminal.read(4096)
+                chunks.append(data)
+                screen.feed(data)
         except (EOFError, OSError):
             pass
 
     output = threading.Thread(target=collect, daemon=True)
     output.start()
     try:
-        screen = lambda text: text in "".join(chunks.copy())
-        wait_for(lambda: screen("F2 Create session"), "HTTPS connection in rex-tui")
+        wait_for(lambda: screen.contains("F2 Create session"), "HTTPS connection in rex-tui")
         terminal.write("\x1bOQ")  # F2 creates the disposable session.
         wait_for(sessions, "session created through ConPTY and HTTPS")
-        wait_for(lambda: screen("USERPROFILE>"), "disposable PowerShell prompt")
+        wait_for(lambda: screen.contains("USERPROFILE>"), "disposable PowerShell prompt")
         terminal.write("\x1b[17~")  # F6 focuses the shell.
-        wait_for(lambda: screen("Browse"), "terminal input focus")
+        wait_for(lambda: screen.contains("Browse"), "terminal input focus")
         marker = root / "command-result.txt"
         escaped_marker = str(marker).replace("'", "''")
         terminal.write(f"[IO.File]::WriteAllText('{escaped_marker}', 'verified')\r")
@@ -113,6 +117,7 @@ def exercise_conpty(frontend, root, profile, sessions, env):
         if terminal.exitstatus != 0 or len(sessions()) != 1:
             raise RuntimeError(f"Unexpected exit status {terminal.exitstatus}")
     except Exception:
+        print(ascii("\n".join(screen.lines())))
         print("".join(chunks.copy())[-7000:].encode("unicode_escape").decode())
         raise
     finally:

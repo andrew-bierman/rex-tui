@@ -16,10 +16,12 @@ import tempfile
 import termios
 import time
 
+from tui_screen import Screen
+
 CLIPBOARD = re.compile(rb"\x1b\]52;c;([A-Za-z0-9+/=]+)\x1b\\")
 CAPTURE_ON = b"\x1b[?1002h\x1b[?1006h"
 CAPTURE_OFF = b"\x1b[?1006l\x1b[?1002l"
-SETTINGS_HINT = b"R Reload  Tab Help"
+SETTINGS_HINT = "R Reload  Tab Help"
 
 
 def exercise(launcher, root, env, api, mouse_actions):
@@ -32,11 +34,14 @@ def exercise(launcher, root, env, api, mouse_actions):
     finally:
         os.close(slave)
     output = bytearray()
+    screen = Screen(24, 80)
 
     def pump():
         if select.select([master], [], [], .05)[0]:
             try:
-                output.extend(os.read(master, 65536))
+                data = os.read(master, 65536)
+                output.extend(data)
+                screen.feed(data)
             except OSError as error:
                 # Linux PTY masters report EIO when the last slave closes.
                 if error.errno != errno.EIO:
@@ -46,29 +51,27 @@ def exercise(launcher, root, env, api, mouse_actions):
         deadline = time.monotonic() + 10
         while not predicate():
             if time.monotonic() >= deadline or app.poll() is not None:
-                raise AssertionError(f"{description}: {bytes(output[-1200:])!r}")
+                raise AssertionError("\n".join([description, *screen.lines()]))
             pump()
 
     def send(data):
         os.write(master, data)
 
     def open_settings(description):
-        start = len(output)
         send(b"\x1bOP")  # F1 opens Help.
-        wait_for(lambda: b"Tab Settings" in output[start:], "open Help")
-        start = len(output)
+        wait_for(lambda: screen.contains("Tab Settings"), "open Help")
         send(b"\t")
-        wait_for(lambda: SETTINGS_HINT in output[start:], description)
+        wait_for(lambda: screen.contains(SETTINGS_HINT), description)
 
     def clipboard():
         return [base64.b64decode(match) for match in CLIPBOARD.findall(output)]
 
     try:
-        wait_for(lambda: b"F2 Create session" in output, "connected to private Rex")
+        wait_for(lambda: screen.contains("F2 Create session"), "connected to private Rex")
         assert CAPTURE_ON not in output, "mouse capture was enabled by default"
         send(b"\x1bOQ")
         wait_for(
-            lambda: b"Waiting for terminal" in output or b"rex-selection-private>" in output,
+            lambda: screen.contains("Waiting for terminal") or b"rex-selection-private>" in output,
             "opening a shell",
         )
         send(b"\x1b[19~")
@@ -161,7 +164,7 @@ def exercise(launcher, root, env, api, mouse_actions):
             # Click the left pane without dragging; input reaches the acknowledged
             # pane. Dragging in the right pane keeps the left pane's input focus.
             send(b"\x1b[<0;24;5M\x1b[<0;24;5m")
-            wait_for(lambda: b"Terminal" in output, "focus left pane by click")
+            wait_for(lambda: screen.contains("Browse"), "focus left pane by click")
             proof("after-click", "LEFT_PANE_ONLY")
             count = len(clipboard())
             send(b"\x1b[<0;52;5M\x1b[<32;76;5M\x1b[<0;76;5m\x1b[24~")
@@ -171,9 +174,8 @@ def exercise(launcher, root, env, api, mouse_actions):
 
             # An unfocused pane's menu exposes Focus but disables Split until
             # selection has been acknowledged. Opening the menu is nonmutating.
-            start = len(output)
             send(b"\x1b[<2;60;5M\x1b[<2;60;5m")
-            wait_for(lambda: b"Split right (unavailable)" in output[start:], "inactive pane menu")
+            wait_for(lambda: screen.contains("Split right (unavailable)"), "inactive pane menu")
             send(b"\x1b[<0;62;8M\x1b[<0;62;8m")
             pump()
             assert len(blocks(api, sid)) == 2
@@ -181,9 +183,8 @@ def exercise(launcher, root, env, api, mouse_actions):
             time.sleep(.2)
             proof("after-menu-focus", "RIGHT_PANE_ONLY")
 
-            start = len(output)
             send(b"\x1b[<2;60;5M\x1b[<2;60;5m")
-            wait_for(lambda: b"Esc Dismiss" in output[start:], "open focused pane menu")
+            wait_for(lambda: screen.contains("Esc Dismiss"), "open focused pane menu")
             send(b"\x1b[<0;62;9M\x1b[<0;62;9m")
             wait_for(lambda: len(blocks(api, sid)) == 3, "split down through pane menu")
 

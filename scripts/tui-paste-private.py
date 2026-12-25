@@ -17,6 +17,8 @@ import tempfile
 import termios
 import time
 
+from tui_screen import Screen
+
 
 def stop(process):
     if process.poll() is None:
@@ -117,6 +119,7 @@ def exercise(launcher, root, env, linux_package):
         os.close(master)
         raise
     output = bytearray()
+    screen = Screen(35, 140)
 
     def wait_for(predicate, description):
         deadline = time.monotonic() + 8
@@ -124,9 +127,11 @@ def exercise(launcher, root, env, linux_package):
             if result := predicate():
                 return result
             if app.poll() is not None or time.monotonic() >= deadline:
-                raise AssertionError(f"{description}: {bytes(output[-1200:])!r}")
+                raise AssertionError("\n".join([description, *screen.lines()]))
             if select.select([master], [], [], 0.05)[0]:
-                output.extend(os.read(master, 65536))
+                data = os.read(master, 65536)
+                output.extend(data)
+                screen.feed(data)
 
     def paste(text):
         os.write(master, b"\x1b[200~" + text.encode() + b"\x1b[201~")
@@ -169,16 +174,16 @@ def exercise(launcher, root, env, linux_package):
         print(f"Shell PID {shell} resized from 29x105 to 37x127 (rows x columns)")
 
     try:
-        wait_for(lambda: b"F2 Create session" in output, "connect to private Rex")
+        wait_for(lambda: screen.contains("F2 Create session"), "connect to private Rex")
         if linux_package:
             assert os.tcgetpgrp(master) == app.pid, "The client must own the controlling PTY"
             backend_pid = wait_for(lambda: installed_backend(app, launcher),
                                    "start the adjacent rex-qt-backend")
             print(f"Installed launcher {launcher} and adjacent rex-qt-backend PID {backend_pid}")
         os.write(master, b"\x1bOP")
-        wait_for(lambda: b"Keyboard shortcuts" in output, "open help")
+        wait_for(lambda: screen.contains("Keyboard shortcuts"), "open help")
         os.write(master, b"/")
-        wait_for(lambda: b"Search:" in output, "open command search")
+        wait_for(lambda: screen.contains("Search:"), "open command search")
         command("create session")
         # Login Bash may replace PS1 on macOS and Ubuntu runners.
         user = pwd.getpwuid(os.getuid()).pw_name
@@ -186,14 +191,14 @@ def exercise(launcher, root, env, linux_package):
         prompts = (b"rex-paste-private>", f"{user}$".encode(), f"{user}@{host}:~$".encode())
         wait_for(
             lambda: any(prompt in output for prompt in prompts)
-            or b"Waiting for terminal" in output,
+            or screen.contains("Waiting for terminal"),
             "open session",
         )
         forbidden = root / "sidebar-paste"
         paste(f"touch {shlex.quote(str(forbidden))}\n")
-        wait_for(lambda: b"before pasting" in output, "explain why sidebar paste is ignored")
+        wait_for(lambda: screen.contains("before pasting"), "explain why sidebar paste is ignored")
         os.write(master, b"\x1b[17~")
-        wait_for(lambda: b"Terminal" in output, "focus the remote shell")
+        wait_for(lambda: screen.contains("Browse"), "focus the remote shell")
         marker = root / "pasted"
         command(f"echo PASTE_OK >> {shlex.quote(str(marker))}")
         wait_for(marker.exists, "execute the pasted command")

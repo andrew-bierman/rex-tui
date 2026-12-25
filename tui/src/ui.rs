@@ -954,15 +954,16 @@ impl Screen {
     /// The footer's height decides the panes' sizes, so it depends only on the
     /// width and the bindings. Moving focus must not resize anyone's shell.
     fn footer_rows(&self, width: u16) -> u16 {
-        let focus = [(true, false), (true, true), (false, false)]
+        let needed = [(true, false), (true, true), (false, false)]
             .into_iter()
             .map(|(sidebar, filtering)| {
                 let (name, hints) = self.focus_hints(sidebar, filtering);
-                name.width() + hints_width(&hints, 2)
+                // Only the terminal offers Find, whether or not a pane is open.
+                let actions = self.action_hints(!sidebar);
+                name.width() + hints_width(&hints, 2) + 2 + hints_width(&actions, 1)
             })
             .max()
             .unwrap_or_default();
-        let needed = focus + 2 + hints_width(&self.action_hints(true), 1);
         if needed <= usize::from(width) { 1 } else { 2 }
     }
 
@@ -982,15 +983,21 @@ impl Screen {
             .iter()
             .find(|hint| hint.rank == 0)
             .map_or(0, |hint| hints_width(std::slice::from_ref(hint), 0) + 2);
+        // On one row a notice outranks the other hints and most of the status.
+        let notice = if rows == 1 && !problem.is_empty() {
+            ellipsize(problem, width / 2).width() + 4
+        } else {
+            0
+        };
         let status = ellipsize(
             status,
-            (width / 2).min(width.saturating_sub(name.width() + way_out)),
+            (width / 2).min(width.saturating_sub(name.width() + way_out + notice)),
         );
         let reserved = match status.width() {
             0 => 0,
             columns => columns + 2,
         };
-        let room = width.saturating_sub(reserved + name.width());
+        let room = width.saturating_sub(reserved + name.width() + notice);
         let hints = fit_hints(hints, 2, room);
         let mut first = Line::from(Span::styled(name, Style::new().fg(chrome.accent).bold()));
         first.spans.extend(hint_spans(&hints, 2, chrome));
@@ -1788,6 +1795,17 @@ mod tests {
         assert!(failed[1].starts_with(" ! Could not split "));
 
         state["status"] = json!("Disconnected · the server closed the connection");
+        let refused = "Wait for the shell to connect before pasting";
+        let one_row = (38..)
+            .find(|width| screen.footer_rows(*width) == 1)
+            .unwrap();
+        assert_eq!(one_row, 110, "no wider than the default hints need");
+        for width in one_row..=160 {
+            let rows = footer(&mut screen, &state, refused, width);
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].contains(refused), "width {width}: {rows:?}");
+            assert!(rows[0].contains("F6 Browse") && rows[0].contains("Disconnected"));
+        }
         let lost = footer(&mut screen, &state, "", 40);
         assert!(lost[0].starts_with(" Terminal  F6 Browse  Disconnected"));
         assert!(lost[0].ends_with('…'));

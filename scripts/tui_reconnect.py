@@ -1,14 +1,12 @@
 """Private HTTPS reconnect case for tui-paste-private.py."""
 
 import asyncio
-import codecs
 from collections import deque
 from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
 import pty
-import re
 import select
 import shlex
 import signal
@@ -23,6 +21,7 @@ import time
 import uuid
 
 from tui_https_fixture import rex_server, test_certificate, tls_relay
+from tui_screen import Screen
 
 
 TARGET_FIELDS = ("host", "session", "window", "pane")
@@ -120,53 +119,6 @@ def launch(frontend, root, env, profile):
                     pass
 
 
-class Footer:
-    """Read the TUI's last two rows, including text split across cursor moves."""
-
-    csi = re.compile(r"\[([0-?]*)(?:[ -/]*)([@-~])")
-
-    def __init__(self):
-        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        self.pending = ""
-        self.row, self.column = 1, 1
-        self.clear()
-
-    def clear(self):
-        self.lines = {row: [" "] * COLS for row in (ROWS - 1, ROWS)}
-
-    def write(self, text):
-        for char in text:
-            if char == "\r":
-                self.column = 1
-            elif char == "\n":
-                self.row += 1
-            elif char.isprintable():
-                if self.row in self.lines and self.column <= COLS:
-                    self.lines[self.row][self.column - 1] = char
-                self.column += 1
-
-    def feed(self, data):
-        plain, *escapes = (self.pending + self.decoder.decode(data)).split("\x1b")
-        self.pending = ""
-        self.write(plain)
-        for i, fragment in enumerate(escapes):
-            match = self.csi.match(fragment)
-            if match is None:
-                if i == len(escapes) - 1 and (not fragment or fragment.startswith("[")):
-                    self.pending = "\x1b" + fragment
-                continue
-            args, verb = match.groups()
-            if verb == "H":
-                row, _, column = args.partition(";")
-                self.row, self.column = int(row or 1), int(column or 1)
-            elif verb == "J" and args == "2":
-                self.clear()
-            self.write(fragment[match.end():])
-
-    def contains(self, text):
-        return any(text in "".join(row) for row in self.lines.values())
-
-
 class Terminal:
     def __init__(self, app, backend, master, trace_read):
         self.app = app
@@ -174,7 +126,7 @@ class Terminal:
         self.master = master
         self.trace_read = trace_read
         self.output = b""
-        self.footer = Footer()
+        self.screen = Screen(ROWS, COLS)
         self.pending = b""
         self.state = {}
         self.expected = None
@@ -190,7 +142,7 @@ class Terminal:
             assert data, "Fixture lost the frontend or backend output pipe"
             if fd == self.master:
                 self.output = (self.output + data)[-32768:]
-                self.footer.feed(data)
+                self.screen.feed(data)
                 continue
             lines = (self.pending + data).split(b"\n")
             self.pending = lines.pop()
@@ -268,7 +220,7 @@ async def reconnect(term, relay, api, root):
         return term.state.get("connected") is True and term.state["ready"]
 
     await term.wait(lambda: term.state.get("connected") is True
-                    and b"F2 Create session" in term.output, "initial HTTPS connection")
+                    and term.screen.contains("F2 Create session"), "initial HTTPS connection")
     term.key(b"\x1bOQ")  # F2, create the first session.
     first = await term.wait(lambda: ready() and b"rex-reconnect-private>" in term.output,
                             "first session, ready terminal and fixture shell prompt")
@@ -316,7 +268,7 @@ async def reconnect(term, relay, api, root):
     assert term.state["target"] == focused["target"], term.state
     term.output = b""
     term.key(b"\x1b[17~")  # F6, focus terminal input before the baseline.
-    await term.wait(lambda: b"Browse" in term.output, "terminal input focus")
+    await term.wait(lambda: term.screen.contains("Browse"), "terminal input focus")
 
     marker = root / "reconnect-markers"
     nonce = uuid.uuid4().hex[:12]
@@ -333,19 +285,19 @@ async def reconnect(term, relay, api, root):
     print(f"HTTPS preflight passed, selected {focused['target']} on epoch {old_epoch}, "
           "and proved shell input in the right pane.", flush=True)
 
-    assert not any(term.footer.contains(word) for word in OUTAGE), "TUI already showed an outage"
-    assert not term.footer.contains(PASTE_REFUSAL), "TUI already showed a paste refusal"
+    assert not any(term.screen.contains(word) for word in OUTAGE), "TUI already showed an outage"
+    assert not term.screen.contains(PASTE_REFUSAL), "TUI already showed a paste refusal"
     term.expected = focused["target"]
     term.output = b""
     streams = await relay.cut()
     assert streams >= 2, f"Cut only {streams} streams, expected live control and terminal data"
     await term.wait(lambda: term.state["connected"] is False and not term.state["ready"]
-                    and any(term.footer.contains(word) for word in OUTAGE), "fresh outage in the TUI")
+                    and any(term.screen.contains(word) for word in OUTAGE), "fresh outage in the TUI")
     assert await asyncio.to_thread(inventory, api) == before, "Inventory changed during the cut"
     term.output = b""
     term.paste(command(marker, paused))
     term.key(b"\r")
-    await term.wait(lambda: term.footer.contains(PASTE_REFUSAL), "fresh disconnected paste refusal")
+    await term.wait(lambda: term.screen.contains(PASTE_REFUSAL), "fresh disconnected paste refusal")
     assert entries(marker) == [f"{baseline} right"], "The paused command executed"
     print(f"Cut {streams} streams. The TUI showed the outage and refused the paused paste; "
           "the upstream Rex inventory survived.", flush=True)
@@ -391,7 +343,7 @@ async def run_terminal(frontend, root, env, port, api, context):
                 if term.divergence is not None:
                     error.add_note(f"First divergent state: {term.divergence}; expected {term.expected}")
                 error.add_note(f"Backend transitions: {list(term.transitions)}")
-                error.add_note(f"TUI footer: {[''.join(row) for row in term.footer.lines.values()]}")
+                error.add_note(f"TUI footer: {term.screen.lines()[-2:]}")
                 error.add_note(f"TUI output tail: {term.output[-3000:]!r}")
                 error.add_note((root / "backend.log").read_text(errors="replace")[-2000:])
                 raise

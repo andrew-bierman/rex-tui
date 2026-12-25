@@ -11,6 +11,7 @@ on:
       - scripts/tui-paste-private.py
       - scripts/tui_https_fixture.py
       - scripts/tui_reconnect.py
+      - scripts/tui_screen.py
       - scripts/verify-tui-artifact.py
       - Cargo.lock
       - Cargo.toml
