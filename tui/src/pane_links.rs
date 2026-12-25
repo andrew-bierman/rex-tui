@@ -1,12 +1,19 @@
-use crate::{items, mouse::Target, selection::Grid, settings::Chrome};
+use crate::{
+    items,
+    mouse::Target,
+    selection::Grid,
+    settings::Chrome,
+    style::{centered, fit, popup},
+};
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::{
     Frame,
-    layout::{Position, Rect},
+    layout::Position,
+    style::Stylize,
     text::Line,
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
 };
 use serde_json::Value;
 
@@ -194,15 +201,10 @@ impl Picker {
         if area.width < 38 || area.height < 8 {
             return;
         }
-        let width = area.width.min(92);
         let count = self.links.len().min(usize::from(area.height - 4));
-        let height = count as u16 + 3;
-        let bounds = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
-            width,
-            height,
-        );
+        let bounds = centered(area, 92, count as u16 + 3);
+        let block = popup(chrome, " Pane links ", bounds.width);
+        let columns = usize::from(block.inner(bounds).width);
         let start = self.cursor.saturating_add(1).saturating_sub(count);
         let lines = self
             .links
@@ -211,32 +213,26 @@ impl Picker {
             .skip(start)
             .take(count)
             .map(|(index, link)| {
-                Line::styled(
-                    link.uri.as_str(),
-                    if index == self.cursor {
-                        chrome.selection()
-                    } else {
-                        chrome.style()
-                    },
-                )
+                let selected = index == self.cursor;
+                let marker = if selected { "›" } else { " " };
+                let row = fit(&format!("{marker} {}", link.uri), columns);
+                if selected {
+                    Line::styled(format!("{row:<columns$}"), chrome.selection())
+                } else {
+                    Line::raw(row)
+                }
             })
-            .chain([Line::raw("↑↓ Choose  Enter Open  Esc Close")])
+            .chain([Line::from("↑↓ Choose  Enter Open  Esc Close").bold()])
             .collect::<Vec<_>>();
         frame.render_widget(Clear, bounds);
-        frame.render_widget(
-            Paragraph::new(lines).block(
-                Block::bordered()
-                    .title(" Pane links ")
-                    .style(chrome.style()),
-            ),
-            bounds,
-        );
+        frame.render_widget(Paragraph::new(lines).block(block), bounds);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::layout::Rect;
     use serde_json::json;
 
     fn fixture() -> (Value, [Grid; 1]) {

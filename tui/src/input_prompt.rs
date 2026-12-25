@@ -1,11 +1,16 @@
-use crate::{items, settings::Chrome, targeted, text};
+use crate::{
+    items,
+    settings::Chrome,
+    style::{alert, centered, fit, popup},
+    targeted, text,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect, Size},
     style::Style,
     text::Line,
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
 };
 use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
@@ -389,14 +394,7 @@ impl InputPrompt {
         if !Self::visible(area.as_size()) {
             return;
         }
-        let width = area.width.min(84);
-        let height = 7;
-        let bounds = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
-            width,
-            height,
-        );
+        let bounds = centered(area, 84, 7);
         let (title, sent, stale, help) = match self.purpose {
             Purpose::Compose { .. } => (
                 " Input composer · Experimental ",
@@ -408,31 +406,28 @@ impl InputPrompt {
                 kind.title(),
                 "Rename requested. Esc returns.",
                 "Workspace changed. Esc discards draft.",
-                "Enter Rename    Ctrl+U Clear    Esc Cancel",
+                "Enter Save  Ctrl+U Clear  Esc Cancel",
             ),
             Purpose::Find { .. } => unreachable!("Find is drawn in the footer"),
         };
-        let block = Block::bordered()
-            .title(title)
-            .style(chrome.style())
-            .border_style(Style::new().fg(chrome.accent));
+        let block = popup(chrome, title, bounds.width);
         let inner = block.inner(bounds);
         let (draft, column) = self.viewport(usize::from(inner.width));
         frame.render_widget(Clear, bounds);
         frame.render_widget(
             Paragraph::new(vec![
-                Line::styled(self.label.as_str(), Style::new().fg(chrome.muted)),
+                Line::raw(fit(&self.label, inner.width.into())),
                 Line::raw(""),
                 Line::raw(draft),
                 Line::raw(""),
                 if let Some(error) = &self.error {
-                    Line::styled(error, Style::new().fg(chrome.warning))
+                    alert(chrome, error)
                 } else if self.sent {
                     Line::raw(sent)
                 } else if self.stale {
-                    Line::styled(stale, Style::new().fg(chrome.warning))
+                    alert(chrome, stale)
                 } else {
-                    Line::raw(help)
+                    Line::styled(help, Style::new().bold())
                 },
             ])
             .block(block),
