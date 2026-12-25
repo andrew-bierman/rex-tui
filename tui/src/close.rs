@@ -1,11 +1,17 @@
-use crate::{items, targeted, text};
+use crate::{
+    input_prompt::InputPrompt,
+    items,
+    settings::Chrome,
+    style::{centered, popup},
+    targeted, text,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
-    layout::Rect,
-    style::{Color, Style},
+    layout::{Constraint, Layout},
+    style::Style,
     text::Line,
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Clear, Paragraph, Wrap},
 };
 use serde_json::{Value, json};
 
@@ -144,44 +150,44 @@ impl CloseDialog {
         request
     }
 
-    pub(crate) fn draw(&self, frame: &mut Frame<'_>, state: &Value) {
+    pub(crate) fn draw(&self, frame: &mut Frame<'_>, state: &Value, chrome: Chrome) {
         let area = frame.area();
-        let width = area.width.min(74);
-        let height = area.height.min(9);
-        let popup = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
-            width,
-            height,
-        );
+        // Keys do not confirm at this size either.
+        if !InputPrompt::visible(area.as_size()) {
+            return;
+        }
+        let bounds = centered(area, 74, 9);
         let safe_text =
             |source: &str| -> String { source.chars().filter(|ch| !ch.is_control()).collect() };
-        let lines = if self.cancel_requested || self.submitted {
-            vec![Line::raw("Finishing close request…")]
+        let (body, keys) = if self.cancel_requested || self.submitted {
+            (vec![Line::raw("Finishing close request…")], "")
         } else if let Some((question, _)) = self.question(state) {
-            vec![
-                Line::styled(
-                    safe_text(
-                        self.title
-                            .as_deref()
-                            .unwrap_or_else(|| text(question, "title")),
+            (
+                vec![
+                    Line::styled(
+                        safe_text(
+                            self.title
+                                .as_deref()
+                                .unwrap_or_else(|| text(question, "title")),
+                        ),
+                        Style::new().bold(),
                     ),
-                    Style::new().bold(),
-                ),
-                Line::raw("Enter / Esc Cancel    Y Confirm"),
-                Line::raw(""),
-                Line::raw(safe_text(text(question, "description"))),
-            ]
+                    Line::raw(""),
+                    Line::raw(safe_text(text(question, "description"))),
+                ],
+                "Enter / Esc Cancel    Y Confirm",
+            )
         } else {
-            vec![Line::raw("Waiting for Rex…    Enter / Esc Cancel")]
+            (vec![Line::raw("Waiting for Rex…")], "Enter / Esc Cancel")
         };
-        frame.render_widget(Clear, popup);
-        frame.render_widget(
-            Paragraph::new(lines)
-                .block(Block::bordered().border_style(Style::new().fg(Color::Yellow)))
-                .wrap(Wrap { trim: true }),
-            popup,
-        );
+        let block =
+            popup(chrome, " Close ", bounds.width).border_style(Style::new().fg(chrome.warning));
+        let [top, bottom] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)])
+            .areas(block.inner(bounds));
+        frame.render_widget(Clear, bounds);
+        frame.render_widget(block, bounds);
+        frame.render_widget(Paragraph::new(body).wrap(Wrap { trim: true }), top);
+        frame.render_widget(Paragraph::new(keys).style(Style::new().bold()), bottom);
     }
 }
 
@@ -274,7 +280,9 @@ mod tests {
             state["workspace"] = question(&state, 6);
             state["workspace"]["title"] = json!(title);
             let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
-            terminal.draw(|frame| dialog.draw(frame, &state)).unwrap();
+            terminal
+                .draw(|frame| dialog.draw(frame, &state, Chrome::default()))
+                .unwrap();
             let screen: String = terminal
                 .backend()
                 .buffer()

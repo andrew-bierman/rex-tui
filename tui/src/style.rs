@@ -1,0 +1,87 @@
+//! Shared chrome pieces, so every overlay and label truncates and frames alike.
+use crate::settings::Chrome;
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Padding},
+};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+/// Shortens `text` to at most `cells` columns, marking a cut with `…`.
+pub(crate) fn fit(text: &str, cells: usize) -> String {
+    if text.width() <= cells {
+        return text.to_owned();
+    }
+    let Some(room) = cells.checked_sub(1) else {
+        return String::new();
+    };
+    let mut result = String::new();
+    let mut used = 0;
+    for grapheme in text.graphemes(true) {
+        used += grapheme.width();
+        if used > room {
+            break;
+        }
+        result.push_str(grapheme);
+    }
+    result.push('…');
+    result
+}
+
+/// The end of `text` that fits in `cells`, for a field typed at its end.
+pub(crate) fn tail(text: &str, cells: usize) -> &str {
+    let mut start = text.len();
+    let mut used = 0;
+    for (index, grapheme) in text.grapheme_indices(true).rev() {
+        used += grapheme.width();
+        if used > cells {
+            break;
+        }
+        start = index;
+    }
+    &text[start..]
+}
+
+pub(crate) fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let (width, height) = (width.min(area.width), height.min(area.height));
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
+}
+
+/// The frame of an overlay. A heavy border always marks where keys go.
+pub(crate) fn popup(chrome: Chrome, title: &str, width: u16) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Thick)
+        .title(Line::styled(title.to_owned(), Style::new().bold()))
+        .style(chrome.style())
+        .border_style(Style::new().fg(chrome.accent))
+        .padding(Padding::horizontal(u16::from(width >= 48)))
+}
+
+/// Only the marker takes the warning color: the message keeps the contrast of
+/// ordinary text, whatever the palette.
+pub(crate) fn alert(chrome: Chrome, message: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled("! ", Style::new().fg(chrome.warning).bold()),
+        Span::styled(
+            message.to_owned(),
+            Style::new().fg(chrome.text).add_modifier(Modifier::BOLD),
+        ),
+    ])
+}
+
+/// Under NO_COLOR crossterm writes color changes as `ESC[;m`, which also resets
+/// reverse video and bold. With no colors left there is nothing to write.
+pub(crate) fn strip_colors(buffer: &mut Buffer) {
+    for cell in &mut buffer.content {
+        cell.fg = Color::Reset;
+        cell.bg = Color::Reset;
+    }
+}

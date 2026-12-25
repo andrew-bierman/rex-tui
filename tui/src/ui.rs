@@ -5,6 +5,7 @@ use crate::{
     mouse::{Menu, Target},
     selection::{Grid, Selection},
     settings::{Action, Chrome, PaneDefaultColors, Panes, Settings, SidebarSide},
+    style::{alert, centered, fit, popup, tail},
     targeted, text,
 };
 use crossterm::event::{
@@ -15,16 +16,22 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{
+        Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation,
+        ScrollbarState, Wrap,
+    },
 };
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_width::UnicodeWidthStr;
 
 const DEFAULT_COLOR: Color = Color::Reset;
+
+/// A shortcut and what it does.
+type Hint = (String, &'static str);
 
 #[derive(PartialEq, Eq)]
 struct RowId<'a>(&'a str, &'a str, &'a str);
@@ -185,6 +192,8 @@ pub struct Screen {
     pane_area: Rect,
     pub selection: Selection,
     pub pane_menu: Option<Menu>,
+    /// A dialog drawn over this screen has the keyboard.
+    pub modal: bool,
     selected: usize,
     filter: Option<SidebarFilter>,
     selected_id: Option<SidebarId>,
@@ -213,6 +222,7 @@ impl Default for Screen {
             pane_area: Rect::ZERO,
             selection: Selection::default(),
             pane_menu: None,
+            modal: false,
             selected: 0,
             filter: None,
             selected_id: None,
@@ -593,7 +603,10 @@ impl Screen {
         self.sidebar_inner = Rect::ZERO;
         frame.render_widget(Block::new().style(self.settings.chrome.style()), area);
         if area.width < 38 || area.height < 8 {
-            frame.render_widget(Paragraph::new("Enlarge the terminal to use rex-tui."), area);
+            frame.render_widget(
+                Paragraph::new("Enlarge the terminal to use rex-tui.").wrap(Wrap { trim: true }),
+                area,
+            );
             return;
         }
         let footer_problem = if self.settings_open { "" } else { problem };
@@ -631,43 +644,25 @@ impl Screen {
         draw_tabs(frame, tabs, state, self.settings.chrome, &attention);
         let panes = items(&state["panes"]);
         if panes.is_empty() {
-            let (empty, help) = if state["connected"] != true {
-                ("Waiting for Rex", "↑ ↓ Navigate  ·  Enter Open".into())
-            } else if items(&state["sessions"]).is_empty() {
-                (
-                    "No sessions on this host",
-                    self.hint(Action::NewSession, "Create session"),
-                )
-            } else {
-                ("Choose a session from the sidebar", "Enter Open".into())
-            };
-            frame.render_widget(
-                Paragraph::new(vec![
-                    Line::raw(""),
-                    Line::styled(empty, Style::new().bold()),
-                    Line::raw(help),
-                ])
-                .centered(),
-                terminal,
-            );
+            self.draw_empty(frame, terminal, state);
         }
         for pane in panes {
+            let active = pane["pane"] == state["pane"];
             let Some(rect) = pane_rectangle(terminal, &pane["rect"]) else {
+                if let Some(rect) = split_rectangle(terminal, &pane["rect"]) {
+                    draw_small_pane(frame, rect, pane, active, self.settings.chrome);
+                }
                 continue;
             };
-            let active = pane["pane"] == state["pane"];
             let inner = draw_pane(
                 frame,
                 rect,
                 pane,
-                active
-                    && !self.sidebar
-                    && !self.settings_open
-                    && self.prompt.is_none()
-                    && self.pane_menu.is_none(),
+                active && !self.sidebar && !self.overlay(),
                 self.settings.panes,
                 self.settings.chrome,
                 PaneHighlights {
+                    active,
                     selection: self.settings.mouse_selection
                         && self.selection.highlights(state, pane),
                     search: active
@@ -730,209 +725,351 @@ impl Screen {
         }
     }
 
-    fn hint(&self, action: Action, label: &str) -> String {
+    /// Whether something other than the sidebar or a pane has the keyboard.
+    fn overlay(&self) -> bool {
+        self.modal || self.settings_open || self.prompt.is_some() || self.pane_menu.is_some()
+    }
+
+    fn hint(&self, action: Action, label: &'static str) -> Option<Hint> {
         self.settings
             .shortcut(action)
-            .map_or_else(String::new, |key| format!("{key} {label}"))
+            .map(|key| (key.to_owned(), label))
+    }
+
+    fn draw_empty(&self, frame: &mut Frame<'_>, area: Rect, state: &Value) {
+        let status = text(state, "status");
+        let open = || {
+            if self.sidebar {
+                vec![("↑↓".into(), "Move"), ("↵".into(), "Open")]
+            } else {
+                Vec::from_iter(self.hint(Action::ToggleFocus, "Browse"))
+            }
+        };
+        let (title, detail, hints) = if state["hosts"]["pending"] == true {
+            ("Opening workspace…", "", vec![])
+        } else if state["connected"] != true {
+            let hosts = !items(&state["hosts"]["rows"]).is_empty();
+            (
+                "Waiting for Rex",
+                status,
+                if hosts { open() } else { vec![] },
+            )
+        } else if items(&state["sessions"]).is_empty() {
+            (
+                "No sessions on this host",
+                "",
+                Vec::from_iter(self.hint(Action::NewSession, "Create session")),
+            )
+        } else if text(state, "session").is_empty() {
+            ("Choose a session from the sidebar", "", open())
+        } else {
+            ("No panes to show yet", "", open())
+        };
+        let mut lines = vec![Line::styled(title, Style::new().bold())];
+        if !detail.is_empty() {
+            lines.push(Line::raw(printable(detail)));
+        }
+        // The package smoke tests look for the action as contiguous bytes in the
+        // terminal output. Bold spaces differ from the blanks they replace, so
+        // the renderer writes them instead of skipping over them.
+        let action = state["connected"] == true && items(&state["sessions"]).is_empty();
+        let hints: Vec<_> = hints
+            .into_iter()
+            .map(|(key, label)| format!("{key} {label}"))
+            .collect();
+        lines.push(Line::styled(
+            hints.join("  "),
+            if action {
+                Style::new().bold()
+            } else {
+                Style::new()
+            },
+        ));
+        let columns = usize::from(area.width.max(1));
+        let height: usize = lines
+            .iter()
+            .map(|line| line.width().div_ceil(columns).max(1))
+            .sum();
+        frame.render_widget(
+            Paragraph::new(lines).centered().wrap(Wrap { trim: true }),
+            area.centered_vertically(Constraint::Length(height as u16)),
+        );
     }
 
     fn draw_help(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
-        let width = area.width.min(68);
-        let height = area.height.saturating_sub(2).min(28);
-        let bounds = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
-            width,
-            height,
-        );
-        let rows = usize::from(height.saturating_sub(4));
+        let bounds = centered(area, 70, area.height.saturating_sub(2).min(28));
         let chrome = self.settings.chrome;
-        let lines = if let Some(query) = &self.command_query {
+        let title = if self.command_query.is_some() {
+            " Commands "
+        } else {
+            " Keyboard shortcuts "
+        };
+        let block = popup(chrome, title, bounds.width);
+        let inner = block.inner(bounds);
+        frame.render_widget(Clear, bounds);
+        frame.render_widget(block, bounds);
+        let [top, list, bottom] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(inner);
+        let rows = usize::from(list.height);
+        let columns = usize::from(inner.width);
+        let (heading, lines, footer) = if let Some(query) = &self.command_query {
             let commands = self.settings.palette_actions(query, self.sidebar);
             let offset = (self.command_index + 1).saturating_sub(rows);
-            let mut lines = vec![Line::raw(format!("Search: {query}"))];
-            if commands.is_empty() {
-                lines.push(Line::raw("No matching commands"));
-            }
-            lines.extend(commands.iter().enumerate().skip(offset).take(rows).map(
-                |(index, (_, key, label))| {
-                    let style = if index == self.command_index {
-                        Style::new().add_modifier(Modifier::REVERSED)
-                    } else {
-                        Style::default()
-                    };
-                    Line::styled(format!("{key:<19}{label}"), style)
-                },
+            let label = "Search: ";
+            let query = tail(query, columns.saturating_sub(label.width() + 1));
+            frame.set_cursor_position(Position::new(
+                top.x + (label.width() + query.width()) as u16,
+                top.y,
             ));
-            lines.push(Line::raw("↑↓ Select  Enter Run  Esc Back"));
-            lines
+            let lines = if commands.is_empty() {
+                vec![Line::raw("No matching commands")]
+            } else {
+                commands
+                    .iter()
+                    .enumerate()
+                    .skip(offset)
+                    .take(rows)
+                    .map(|(index, (_, key, label))| {
+                        let selected = index == self.command_index;
+                        let marker = if selected { "›" } else { " " };
+                        let row = fit(&format!("{marker} {key:<17}{label}"), columns);
+                        if selected {
+                            Line::styled(format!("{row:<columns$}"), chrome.selection())
+                        } else {
+                            Line::raw(row)
+                        }
+                    })
+                    .collect()
+            };
+            (
+                Line::from(vec![
+                    Span::styled(label, Style::new().fg(chrome.accent).bold()),
+                    Span::raw(query.to_owned()),
+                ]),
+                lines,
+                "↑↓ Select  Enter Run  Esc Back".to_owned(),
+            )
         } else {
             let count = self.settings.shortcut_help().count();
             let offset = self.help_offset.min(count.saturating_sub(rows));
-            let mut lines = vec![Line::raw("/ Search  ↑↓ Scroll  Tab Settings")];
-            lines.extend(self.settings.shortcut_help().skip(offset).take(rows).map(
-                |(key, command)| {
-                    Line::from(vec![
-                        Span::styled(format!("{key:<19}"), Style::new().fg(chrome.accent)),
-                        Span::raw(command),
-                    ])
-                },
-            ));
-            lines.push(Line::raw(format!(
-                "{}–{} of {count}   Esc Close",
-                (offset + 1).min(count),
-                (offset + rows).min(count)
-            )));
-            lines
-        };
-        frame.render_widget(Clear, bounds);
-        frame.render_widget(
-            Paragraph::new(lines).block(
-                Block::bordered()
-                    .title(if self.command_query.is_some() {
-                        " Commands "
-                    } else {
-                        " Keyboard shortcuts "
+            (
+                Line::styled("/ Search  ↑↓ Scroll  Tab Settings", Style::new().bold()),
+                self.settings
+                    .shortcut_help()
+                    .skip(offset)
+                    .take(rows)
+                    .map(|(key, command)| {
+                        Line::from(vec![
+                            Span::styled(key, Style::new().bold()),
+                            Span::raw(" ".repeat(19usize.saturating_sub(key.width()).max(1))),
+                            Span::raw(command),
+                        ])
                     })
-                    .style(chrome.style())
-                    .border_style(Style::new().fg(chrome.accent)),
-            ),
-            bounds,
-        );
+                    .collect(),
+                format!(
+                    "{}–{} of {count}   Esc Close",
+                    (offset + 1).min(count),
+                    (offset + rows).min(count)
+                ),
+            )
+        };
+        frame.render_widget(Paragraph::new(heading), top);
+        frame.render_widget(Paragraph::new(lines), list);
+        frame.render_widget(Paragraph::new(footer).style(Style::new().bold()), bottom);
     }
 
     fn draw_settings(&self, frame: &mut Frame<'_>, path: &Path, problem: &str) {
         let area = frame.area();
-        let width = area.width.min(70);
-        let height = area.height.min(12);
-        let bounds = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
-            width,
-            height,
-        );
         let chrome = self.settings.chrome;
         let width = self
             .settings
             .sidebar
             .width
             .map_or_else(|| "auto".into(), |width| width.to_string());
-        let mut lines = vec![
-            Line::raw("E Edit  R Reload  Tab Help  Esc Close"),
+        let field = |name: &str, value: String| {
+            Line::from(vec![
+                Span::raw(format!("{name:<15}")),
+                Span::styled(value, Style::new().bold()),
+            ])
+        };
+        let mut lines = Vec::new();
+        // The parser puts its explanation last, so an error comes first here and
+        // keeps its own lines.
+        for (index, line) in problem.lines().enumerate() {
+            lines.push(if index == 0 {
+                alert(chrome, line)
+            } else {
+                Line::styled(line.to_owned(), Style::new().bold())
+            });
+        }
+        if !lines.is_empty() {
+            lines.push(Line::raw(""));
+        }
+        lines.extend([
             Line::from(path.display().to_string()),
             Line::raw(""),
-            Line::from(format!("Theme  {}", self.settings.theme)),
-            Line::from(format!(
-                "Sidebar  {:?}, {width}",
-                self.settings.sidebar.side
-            )),
-            Line::from(format!("Startup focus  {:?}", self.settings.startup_focus)),
-            Line::from(match self.settings.panes.ansi_palette {
-                PaneDefaultColors::Server => "ANSI palette  Server",
-                PaneDefaultColors::Terminal if self.ansi_palette_started => {
-                    "ANSI palette  Terminal"
-                }
-                PaneDefaultColors::Terminal => "ANSI palette  Terminal (restart required)",
-            }),
-            Line::raw(""),
-        ];
-        if !problem.is_empty() {
-            lines.push(Line::styled(problem, Style::new().fg(chrome.warning)));
-        }
-        frame.render_widget(Clear, bounds);
-        frame.render_widget(
-            Paragraph::new(lines).wrap(Wrap { trim: true }).block(
-                Block::bordered()
-                    .title(" Settings ")
-                    .style(chrome.style())
-                    .border_style(Style::new().fg(chrome.accent)),
+            field("Theme", self.settings.theme.clone()),
+            field(
+                "Sidebar",
+                format!("{:?}, {width}", self.settings.sidebar.side),
             ),
-            bounds,
+            field(
+                "Startup focus",
+                format!("{:?}", self.settings.startup_focus),
+            ),
+            field(
+                "ANSI palette",
+                match self.settings.panes.ansi_palette {
+                    PaneDefaultColors::Server => "Server",
+                    PaneDefaultColors::Terminal if self.ansi_palette_started => "Terminal",
+                    PaneDefaultColors::Terminal => "Terminal (restart required)",
+                }
+                .into(),
+            ),
+        ]);
+        let width = area.width.min(70);
+        let block = popup(chrome, " Settings ", width);
+        let columns = usize::from(block.inner(Rect::new(0, 0, width, 3)).width.max(1));
+        let content: usize = lines
+            .iter()
+            .map(|line| line.width().div_ceil(columns).max(1))
+            .sum();
+        // Borders, a blank line and the key hints.
+        let height = u16::try_from(content + 4).unwrap_or(u16::MAX);
+        let bounds = centered(area, width, height);
+        let [body, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)])
+            .areas(block.inner(bounds));
+        frame.render_widget(Clear, bounds);
+        frame.render_widget(block, bounds);
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+        frame.render_widget(
+            Paragraph::new("E Edit  R Reload  Tab Help  Esc Close").style(Style::new().bold()),
+            keys,
         );
     }
 
-    fn footer<'a>(&self, state: &'a Value, problem: &'a str, width: u16) -> Vec<Line<'a>> {
-        let status = if !problem.is_empty() {
-            problem
-        } else if state["hosts"]["pending"] == true {
-            "Opening workspace…"
+    /// Hints for the focused area, then for the workspace. Without a state,
+    /// every hint that focus can ever show.
+    fn hints(&self, state: Option<&Value>, sidebar: bool) -> (Vec<Hint>, Vec<Hint>) {
+        let several = |key: &str| state.is_none_or(|state| items(&state[key]).len() > 1);
+        let pane = state.is_none_or(|state| state["pane"].is_string());
+        let when = |shown: bool, action, label| shown.then(|| self.hint(action, label)).flatten();
+        let mode = if sidebar {
+            let mut hints = vec![
+                ("↑↓".into(), "Move"),
+                ("←→".into(), "Fold"),
+                ("↵".into(), "Open"),
+            ];
+            hints.extend(self.hint(Action::FilterSidebar, "Filter"));
+            hints.extend(when(pane, Action::ToggleFocus, "Type"));
+            hints
         } else {
-            text(state, "status")
-        };
-        let mut focus = Line::from(vec![
-            Span::styled(
-                if self.sidebar {
-                    " Sidebar  "
-                } else {
-                    " Terminal  "
-                },
-                Style::new().fg(self.settings.chrome.accent).bold(),
-            ),
-            Span::raw(if self.sidebar {
-                if self.filtering() {
-                    "↑↓ Move  ↵ Open  Ctrl+U Clear  Esc End filter".into()
-                } else {
-                    format!(
-                        "↑↓ Move  ←→ Fold  ↵ Open  {}  {}",
-                        self.hint(Action::FilterSidebar, "Filter"),
-                        self.hint(Action::ToggleFocus, "Type")
-                    )
-                }
-            } else {
-                [
-                    self.hint(Action::ToggleFocus, "Browse"),
-                    self.hint(Action::PreviousTab, "Prev"),
-                    self.hint(Action::NextTab, "Next"),
-                    self.hint(Action::NextPane, "Pane"),
-                ]
-                .into_iter()
-                .filter(|hint| !hint.is_empty())
-                .collect::<Vec<_>>()
-                .join("  ")
-            }),
-        ]);
-        let actions = Span::raw(
             [
-                self.hint(Action::Settings, "Help"),
-                self.hint(Action::CopySelection, "Copy"),
-                if !self.sidebar && state["pane"].is_string() {
-                    self.hint(Action::Find, "Find")
-                } else {
-                    String::new()
-                },
-                self.hint(Action::ComposeInput, "Compose"),
-                self.hint(Action::NewSession, "Session"),
-                self.hint(Action::NewTab, "Tab"),
-                self.hint(Action::SplitRight, "Split →"),
-                self.hint(Action::SplitDown, "↓"),
-                self.hint(Action::Quit, "Exit"),
+                self.hint(Action::ToggleFocus, "Browse"),
+                when(several("windows"), Action::PreviousTab, "Prev"),
+                when(several("windows"), Action::NextTab, "Next"),
+                when(several("panes"), Action::NextPane, "Pane"),
             ]
             .into_iter()
-            .filter(|hint| !hint.is_empty())
-            .collect::<Vec<_>>()
-            .join(" "),
-        );
-        let status = Span::styled(
-            status,
-            if problem.is_empty() {
-                Style::new()
-            } else {
-                Style::new().fg(self.settings.chrome.warning)
-            },
-        );
-        let separator = Span::raw("  ");
-        if focus.width() + actions.width() + separator.width() <= usize::from(width) {
-            if problem.is_empty() {
-                focus.spans.extend([separator.clone(), actions]);
-            }
-            focus.spans.extend([separator, status]);
-            vec![focus]
-        } else if !problem.is_empty() {
-            vec![focus, Line::from(status)]
+            .flatten()
+            .collect()
+        };
+        let attention = state.is_some_and(|state| !Attention::from_state(state).is_empty());
+        let actions = [
+            self.hint(Action::Settings, "Help"),
+            when(attention, Action::NextAttention, "Attention"),
+            self.hint(Action::CopySelection, "Copy"),
+            when(pane && !sidebar, Action::Find, "Find"),
+            self.hint(Action::ComposeInput, "Compose"),
+            self.hint(Action::NewSession, "Session"),
+            self.hint(Action::NewTab, "Tab"),
+            self.hint(Action::SplitRight, "Split →"),
+            self.hint(Action::SplitDown, "Split ↓"),
+            self.hint(Action::Quit, "Exit"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (mode, actions)
+    }
+
+    /// Depends only on the width and bindings. If it followed the focus or the
+    /// status, each change would resize every pane.
+    fn footer_rows(&self, width: usize) -> usize {
+        let fits = |sidebar| {
+            let (mut hints, actions) = self.hints(None, sidebar);
+            hints.extend(actions);
+            focus_label(sidebar).width() + hints_width(&hints, 1) <= width
+        };
+        if fits(true) && fits(false) { 1 } else { 2 }
+    }
+
+    fn footer(&self, state: &Value, problem: &str, width: u16) -> Vec<Line<'static>> {
+        let chrome = self.settings.chrome;
+        let width = usize::from(width);
+        let status = printable(text(state, "status"));
+        let message = if !problem.is_empty() {
+            Some(alert(chrome, &printable(problem)))
+        } else if state["hosts"]["pending"] == true {
+            Some(Line::styled("Opening workspace…", Style::new().bold()))
+        } else if state["connected"] != true && !status.is_empty() {
+            Some(alert(chrome, &status))
         } else {
-            vec![focus, Line::from(vec![actions, separator, status])]
+            None
+        };
+        // An overlay shows its own keys, and these would do nothing.
+        let (mode, mut actions) = if self.overlay() {
+            (vec![], vec![])
+        } else if self.filtering() {
+            (
+                vec![
+                    ("↑↓".into(), "Move"),
+                    ("↵".into(), "Open"),
+                    ("Ctrl+U".into(), "Clear"),
+                    ("Esc".into(), "End filter"),
+                ],
+                vec![],
+            )
+        } else {
+            self.hints(Some(state), self.sidebar)
+        };
+        let label = focus_label(self.sidebar);
+        let mut first = vec![Span::styled(label, Style::new().fg(chrome.accent).bold())];
+        let mut lines = Vec::new();
+        let mut line = if self.footer_rows(width) == 1 {
+            actions.splice(0..0, mode);
+            first
+        } else {
+            first.extend(hint_spans(mode, width.saturating_sub(label.width())));
+            lines.push(Line::from(first));
+            vec![Span::raw(" ")]
+        };
+        let used = |line: &[Span<'_>]| line.iter().map(Span::width).sum::<usize>();
+        let healthy = message.is_none();
+        if let Some(message) = message {
+            // Leave room for one hint, so a long message never hides them all.
+            let hint = actions.first().map_or(0, |hint| hint_width(hint) + 2);
+            let mut room = width.saturating_sub(used(&line) + hint);
+            for span in message.spans {
+                let content = fit(&span.content, room);
+                room -= content.width();
+                line.push(Span::styled(content, message.style.patch(span.style)));
+            }
+            line.push(Span::raw("  "));
         }
+        let room = width.saturating_sub(used(&line));
+        line.extend(hint_spans(actions, room));
+        let gap = if used(&line) > 1 { "  " } else { "" };
+        if healthy && used(&line) + gap.len() + status.width() <= width {
+            line.extend([Span::raw(gap), Span::raw(status)]);
+        }
+        lines.push(Line::from(line));
+        lines
     }
 
     fn draw_sidebar(
@@ -949,8 +1086,8 @@ impl Screen {
                 Style::new().fg(chrome.accent).bold(),
             ))
             .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(if self.sidebar {
+            .border_type(frame_type(self.sidebar && !self.overlay()))
+            .border_style(Style::new().fg(if self.sidebar && !self.overlay() {
                 chrome.accent
             } else {
                 chrome.border
@@ -961,24 +1098,20 @@ impl Screen {
             && inner.height > 1
         {
             let prompt = Rect::new(inner.x, inner.y, inner.width, 1);
-            let width = usize::from(inner.width.saturating_sub(2));
-            let tail = String::from_iter(
-                filter
-                    .query
-                    .chars()
-                    .rev()
-                    .scan(width, |left, c| {
-                        *left = left.checked_sub(c.width().unwrap_or(0))?;
-                        Some(c)
-                    })
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev(),
-            );
+            let query = tail(&filter.query, usize::from(inner.width.saturating_sub(3)));
             frame.render_widget(
-                Paragraph::new(Line::styled(format!("/ {tail}"), chrome.selection())),
+                Paragraph::new(Line::from(vec![
+                    Span::styled("/ ", Style::new().fg(chrome.accent).bold()),
+                    Span::raw(query),
+                ])),
                 prompt,
             );
+            if !self.overlay() {
+                frame.set_cursor_position(Position::new(
+                    inner.x + 2 + query.width() as u16,
+                    inner.y,
+                ));
+            }
             inner.y += 1;
             inner.height -= 1;
         }
@@ -988,14 +1121,35 @@ impl Screen {
         self.sidebar_inner = inner;
         self.sidebar_offset = self.sidebar_offset.min(rows.len().saturating_sub(capacity));
         if !self.sidebar_scrolled {
+            // While typing in a pane, keep the current tab in view instead of
+            // the row the sidebar cursor was left on.
+            let shown = (!self.sidebar && !self.filtering())
+                .then(|| rows.iter().rposition(|row| row.active(state)))
+                .flatten()
+                .unwrap_or(self.selected);
             self.sidebar_offset = self
                 .sidebar_offset
-                .min(self.selected)
-                .max(self.selected.saturating_add(1).saturating_sub(capacity));
+                .min(shown)
+                .max(shown.saturating_add(1).saturating_sub(capacity));
+        }
+        let hidden = rows.len().saturating_sub(capacity);
+        if hidden > 0 && capacity > 0 {
+            frame.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                    .begin_symbol(None)
+                    .end_symbol(None)
+                    .track_symbol(None)
+                    .thumb_symbol("█")
+                    .thumb_style(Style::new().fg(chrome.accent)),
+                Rect::new(area.right() - 1, inner.y, 1, inner.height),
+                &mut ScrollbarState::new(hidden + 1)
+                    .position(self.sidebar_offset)
+                    .viewport_content_length(capacity),
+            );
         }
         let mut lines = Vec::with_capacity(capacity);
         if rows.is_empty() && self.filtering() {
-            lines.push(Line::styled("No matches", Style::new().fg(chrome.muted)));
+            lines.push(Line::raw("No matches"));
         }
         for (index, row) in rows
             .iter()
@@ -1005,14 +1159,8 @@ impl Screen {
         {
             let cursor = self.sidebar && index == self.selected;
             let selected = row.active(state);
-            let row_style = if cursor {
-                chrome.selection()
-            } else if selected {
-                Style::new().fg(chrome.accent).bold()
-            } else {
-                Style::new()
-            };
-            let cursor_marker = if cursor { "› " } else { "  " };
+            let styled = |style: Style| if cursor { chrome.selection() } else { style };
+            let accent = Style::new().fg(chrome.accent).bold();
             let branch = match row.expanded {
                 Some(true) => "▾ ",
                 Some(false) => "▸ ",
@@ -1029,49 +1177,57 @@ impl Screen {
             } else {
                 format!("[{count}] ")
             };
-            let line = if let Some(tab) = row.tab {
+            let mut spans = vec![Span::raw(if cursor { "› " } else { "  " })];
+            let (badge, name) = if let Some(tab) = row.tab {
+                spans.push(Span::raw("    "));
+                spans.push(if selected {
+                    Span::styled("▰ ", styled(accent))
+                } else {
+                    Span::raw("▫ ")
+                });
                 let badge = attention
                     .tab(host, session, window)
                     .map_or("", Status::badge);
-                Line::styled(
-                    format!(
-                        "{cursor_marker}      {} {badge}{}",
-                        if selected { "▰" } else { "▫" },
-                        label(tab)
-                    ),
-                    row_style,
-                )
+                (badge.to_owned(), label(tab))
             } else if let Some(session) = row.session {
-                Line::styled(
-                    format!("{cursor_marker}  {branch}{count_badge}{}", label(session)),
-                    row_style,
-                )
+                // A visible tab row carries the marker for its own session.
+                spans.push(if selected && row.expanded != Some(true) {
+                    Span::styled("▰ ", styled(accent))
+                } else {
+                    Span::raw("  ")
+                });
+                spans.push(Span::raw(branch));
+                (count_badge, label(session))
             } else {
-                Line::from(vec![
-                    Span::raw(cursor_marker),
-                    Span::raw(branch),
-                    Span::styled(
-                        if row.host["connected"] == true {
-                            "● "
-                        } else {
-                            "○ "
-                        },
-                        if cursor {
-                            row_style
-                        } else {
-                            row_style.fg(if row.host["connected"] == true {
-                                chrome.accent
-                            } else {
-                                chrome.muted
-                            })
-                        },
-                    ),
-                    Span::styled(
-                        format!("{count_badge}{}", label(row.host)),
-                        row_style.bold(),
-                    ),
-                ])
-                .style(row_style)
+                spans.push(Span::raw(branch));
+                spans.push(if row.host["connected"] == true {
+                    Span::styled("● ", styled(Style::new().fg(chrome.accent)))
+                } else {
+                    Span::styled("○ ", styled(Style::new().fg(chrome.muted)))
+                });
+                (count_badge, label(row.host))
+            };
+            spans.push(Span::styled(
+                badge,
+                styled(Style::new().fg(chrome.warning).bold()),
+            ));
+            let used: usize = spans.iter().map(Span::width).sum();
+            let room = usize::from(inner.width).saturating_sub(used);
+            let name = fit(&name, room);
+            let rest = room - name.width();
+            spans.push(Span::styled(
+                name,
+                if selected || row.session.is_none() {
+                    Style::new().bold()
+                } else {
+                    Style::new()
+                },
+            ));
+            let line = if cursor {
+                spans.push(Span::raw(" ".repeat(rest)));
+                Line::from(spans).style(chrome.selection())
+            } else {
+                Line::from(spans)
             };
             lines.push(line);
         }
@@ -1089,68 +1245,150 @@ fn draw_tabs(
     let active = items(&state["hosts"]["rows"])
         .iter()
         .find(|host| host["active"] == true);
-    let title = active.map(label).unwrap_or_else(|| "Workspace".into());
+    let host = active.map_or_else(|| "Workspace".into(), label);
+    let session = items(&state["sessions"])
+        .iter()
+        .find(|session| !session["id"].is_null() && session["id"] == state["session"])
+        .map(label)
+        .filter(|session| !session.is_empty());
+    let room = usize::from(area.width.saturating_sub(4));
+    let mut title = vec![Span::raw(" ")];
+    if let Some(session) = session {
+        let host = fit(&host, room / 2);
+        let session = fit(&session, room.saturating_sub(host.width() + 3));
+        title.push(Span::raw(format!("{host} › ")));
+        title.push(Span::styled(session, Style::new().bold()));
+    } else {
+        title.push(Span::raw(fit(&host, room)));
+    }
+    title.push(Span::raw(" "));
     let block = Block::default()
-        .title(Line::raw(format!(" {title} ")))
+        .title(Line::from(title))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(chrome.border));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let windows = items(&state["windows"]);
-    let tabs = if windows.is_empty() {
-        vec![Span::raw("  No tab selected")]
-    } else {
-        let selected = windows
+    if windows.is_empty() {
+        frame.render_widget(Paragraph::new("  No tab selected"), inner);
+        return;
+    }
+    let width = usize::from(inner.width);
+    // Two columns at each end hold the marks for tabs out of view.
+    let strip = width.saturating_sub(4);
+    let tabs: Vec<Line<'_>> = windows
+        .iter()
+        .map(|tab| {
+            let badge = attention
+                .tab(text(state, "host"), text(state, "session"), text(tab, "id"))
+                .map_or("", Status::badge);
+            let name = fit(&label(tab), strip.min(28).saturating_sub(4 + badge.width()));
+            if tab["id"] == state["window"] {
+                Line::styled(format!(" ▰ {badge}{name} "), chrome.selection())
+            } else {
+                Line::from(vec![
+                    Span::raw(" ▫ "),
+                    Span::styled(badge, Style::new().fg(chrome.warning).bold()),
+                    Span::raw(format!("{name} ")),
+                ])
+            }
+        })
+        .collect();
+    let (mut start, mut end) = (0, tabs.len());
+    if tabs.iter().map(Line::width).sum::<usize>() > width {
+        start = windows
             .iter()
             .position(|tab| tab["id"] == state["window"])
             .unwrap_or_default();
-        let start = selected.saturating_sub(usize::from(inner.width / 28).saturating_sub(1));
-        windows
-            .iter()
-            .skip(start)
-            .map(|tab| {
-                let badge = attention
-                    .tab(text(state, "host"), text(state, "session"), text(tab, "id"))
-                    .map_or("", Status::badge);
-                let budget = usize::from(inner.width)
-                    .min(28)
-                    .saturating_sub(4 + badge.chars().count());
-                let mut remaining = budget;
-                let name: String = label(tab)
-                    .chars()
-                    .take_while(|c| {
-                        let width = c.width().unwrap_or(0);
-                        if width > remaining {
-                            return false;
-                        }
-                        remaining -= width;
-                        true
-                    })
-                    .collect();
-                let active = tab["id"] == state["window"];
-                Span::styled(
-                    format!(" {} {badge}{name} ", if active { "▰" } else { "▫" }),
-                    if active {
-                        chrome.selection()
-                    } else {
-                        Style::new()
-                    },
-                )
-            })
-            .collect()
-    };
-    frame.render_widget(Paragraph::new(Line::from(tabs)), inner);
+        end = start + 1;
+        let mut room = strip.saturating_sub(tabs[start].width());
+        while start > 0 && tabs[start - 1].width() <= room {
+            start -= 1;
+            room -= tabs[start].width();
+        }
+        while end < tabs.len() && tabs[end].width() <= room {
+            room -= tabs[end].width();
+            end += 1;
+        }
+    }
+    let mut spans = Vec::new();
+    if start > 0 {
+        spans.push(Span::styled("‹ ", Style::new().bold()));
+    }
+    let more = end < tabs.len();
+    for tab in tabs.into_iter().take(end).skip(start) {
+        let style = tab.style;
+        spans.extend(tab.spans.into_iter().map(|span| span.patch_style(style)));
+    }
+    if more {
+        spans.push(Span::styled(" ›", Style::new().bold()));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-fn label(value: &Value) -> String {
-    text(value, "label")
-        .chars()
+fn focus_label(sidebar: bool) -> &'static str {
+    if sidebar { " Sidebar  " } else { " Terminal  " }
+}
+
+fn frame_type(focused: bool) -> BorderType {
+    if focused {
+        BorderType::Thick
+    } else {
+        BorderType::Rounded
+    }
+}
+
+fn hint_width((key, label): &Hint) -> usize {
+    key.width() + 1 + label.width()
+}
+
+fn hints_width(hints: &[Hint], gap: usize) -> usize {
+    hints.iter().map(hint_width).sum::<usize>() + gap * hints.len().saturating_sub(1)
+}
+
+/// Whole hints only. The ones before the last give way first, because the last
+/// is the way out.
+fn hint_spans(mut hints: Vec<Hint>, width: usize) -> Vec<Span<'static>> {
+    while hints_width(&hints, 1) > width {
+        if hints.len() > 2 {
+            hints.remove(hints.len() - 2);
+        } else {
+            hints.pop();
+        }
+    }
+    let gap = if hints_width(&hints, 2) <= width {
+        "  "
+    } else {
+        " "
+    };
+    let mut spans = Vec::new();
+    for (key, label) in hints {
+        if !spans.is_empty() {
+            spans.push(Span::raw(gap));
+        }
+        spans.push(Span::styled(key, Style::new().bold()));
+        spans.push(Span::raw(format!(" {label}")));
+    }
+    spans
+}
+
+fn printable(text: &str) -> String {
+    text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
 
+fn label(value: &Value) -> String {
+    printable(text(value, "label"))
+}
+
 fn pane_rectangle(area: Rect, value: &Value) -> Option<Rect> {
+    split_rectangle(area, value).filter(|rect| rect.width >= 3 && rect.height >= 3)
+}
+
+/// A pane's share of `area`, however small.
+fn split_rectangle(area: Rect, value: &Value) -> Option<Rect> {
     let [x, y, width, height] = items(value) else {
         return None;
     };
@@ -1160,7 +1398,7 @@ fn pane_rectangle(area: Rect, value: &Value) -> Option<Rect> {
     let top = axis(y, area.height);
     let width = axis(x + width, area.width).saturating_sub(left);
     let height = axis(y + height, area.height).saturating_sub(top);
-    (width >= 3 && height >= 3).then_some(Rect::new(area.x + left, area.y + top, width, height))
+    Some(Rect::new(area.x + left, area.y + top, width, height))
 }
 
 fn neighbor_rank(
@@ -1214,6 +1452,8 @@ fn ansi_color(code: Option<&u8>) -> Option<Color> {
 
 #[derive(Default)]
 struct PaneHighlights {
+    /// The pane commands act on, even while the keyboard is elsewhere.
+    active: bool,
     selection: bool,
     search: bool,
 }
@@ -1224,6 +1464,28 @@ fn search_span(hit: &Value) -> Option<std::ops::RangeInclusive<(u64, u64)>> {
         _ => None,
     };
     Some(position(&hit["start"])?..=position(&hit["end"])?)
+}
+
+/// Names a pane whose split is too small to show, so it does not look lost.
+fn draw_small_pane(frame: &mut Frame<'_>, area: Rect, pane: &Value, active: bool, chrome: Chrome) {
+    let name = format!("{} {}", if active { "▹" } else { "·" }, label(pane));
+    let full = format!("{name} (too small)");
+    let width = usize::from(area.width);
+    let style = Style::new().fg(chrome.text);
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            if full.width() <= width {
+                full
+            } else {
+                fit(&name, width)
+            },
+            if active { style.bold() } else { style },
+        )),
+        Rect {
+            height: area.height.min(1),
+            ..area
+        },
+    );
 }
 
 fn draw_pane(
@@ -1258,11 +1520,12 @@ fn draw_pane(
     } else {
         &[]
     };
-    let mut block = Block::default().style(Style::new().bg(background));
+    // The pane's own background is painted over the inner area below.
+    let mut block = Block::default().style(chrome.style());
     if options.borders {
         block = block
             .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
+            .border_type(frame_type(focused))
             .border_style(Style::new().fg(if focused {
                 chrome.accent
             } else {
@@ -1270,10 +1533,44 @@ fn draw_pane(
             }));
     }
     if options.headers {
-        block = block.title(Line::styled(
-            format!(" {} {} ", if focused { "▸" } else { "·" }, label(pane)),
-            Style::new().fg(if focused { chrome.accent } else { chrome.muted }),
-        ));
+        let marker = match (focused, highlights.active) {
+            (true, _) => "▸",
+            (false, true) => "▹",
+            (false, false) => "·",
+        };
+        let style = Style::new().fg(if focused { chrome.accent } else { chrome.text });
+        let room = usize::from(area.width).saturating_sub(6);
+        // Its last frame can outlive the connection and would look live.
+        let status = if pane["terminal"]["connected"] == false {
+            printable(text(&pane["terminal"], "status"))
+        } else {
+            String::new()
+        };
+        let status = fit(&status, room.saturating_sub(8));
+        let taken = if status.is_empty() {
+            0
+        } else {
+            status.width() + 3
+        };
+        let mut title = vec![Span::styled(
+            format!(
+                " {marker} {} ",
+                fit(&label(pane), room.saturating_sub(taken))
+            ),
+            if focused || highlights.active {
+                style.bold()
+            } else {
+                style
+            },
+        )];
+        if !status.is_empty() {
+            title.push(Span::styled("! ", Style::new().fg(chrome.warning).bold()));
+            title.push(Span::styled(
+                format!("{status} "),
+                Style::new().fg(chrome.text),
+            ));
+        }
+        block = block.title(Line::from(title));
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1439,6 +1736,10 @@ fn draw_pane(
     }
     inner
 }
+
+#[cfg(test)]
+#[path = "ui_render_tests.rs"]
+mod render_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1799,7 +2100,7 @@ mod tests {
                     Chrome::default(),
                     PaneHighlights {
                         selection: true,
-                        search: false,
+                        ..PaneHighlights::default()
                     },
                 );
             })
@@ -1821,7 +2122,7 @@ mod tests {
                     Chrome::default(),
                     PaneHighlights {
                         search: true,
-                        selection: false,
+                        ..PaneHighlights::default()
                     },
                 );
             })
@@ -1913,10 +2214,17 @@ mod tests {
             .chunks(100)
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>() + "\n")
             .collect();
-        assert!(display.contains("Theme  terminal"));
-        assert!(display.contains("Sidebar  Right, 27"));
+        assert!(display.contains("Theme          terminal"));
+        assert!(display.contains("Sidebar        Right, 27"));
         assert!(display.contains("Invalid color"));
-        assert!(display.contains("F12 Help"));
+        assert!(!display.contains("F12 Help"), "the panel has the keyboard");
+        screen.settings_open = false;
+        let footer = screen.footer(&Value::Null, "", 100);
+        assert!(
+            footer
+                .iter()
+                .any(|line| line.to_string().contains("F12 Help"))
+        );
     }
 
     #[test]
