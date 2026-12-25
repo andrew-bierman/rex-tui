@@ -1,11 +1,16 @@
-use crate::{items, selection::Grid, settings::Chrome, targeted, text};
+use crate::{
+    items,
+    selection::Grid,
+    settings::Chrome,
+    surface::{choice_line, ellipsize, key_line, overlay},
+    targeted, text,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    style::Style,
     text::Line,
-    widgets::{Block, Clear, Paragraph},
+    widgets::Paragraph,
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -342,10 +347,8 @@ impl Menu {
         }
         let bounds = self.bounds(area);
         let selected = self.target.selected(state);
-        let label: String = text(pane, "label")
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect();
+        let width = usize::from(bounds.width.saturating_sub(2));
+        let label = ellipsize(text(pane, "label"), width.saturating_sub(2));
         let title = if label.is_empty() {
             " Pane ".into()
         } else {
@@ -356,29 +359,14 @@ impl Menu {
             .enumerate()
             .map(|(index, (choice, label))| {
                 if !choice.enabled(selected, can_copy) {
-                    return Line::styled(
-                        format!("  {label} (unavailable)"),
-                        Style::new().fg(chrome.muted),
-                    );
+                    return Line::styled(format!("  {label} (unavailable)"), chrome.muted());
                 }
-                if self.cursor == index {
-                    Line::styled(format!("› {label}"), chrome.selection())
-                } else {
-                    Line::raw(format!("  {label}"))
-                }
+                choice_line(label, self.cursor == index, width, chrome)
             })
             .collect();
-        lines.push(Line::styled("Esc Dismiss", Style::new().fg(chrome.muted)));
-        frame.render_widget(Clear, bounds);
-        frame.render_widget(
-            Paragraph::new(lines).block(
-                Block::bordered()
-                    .title(title)
-                    .style(chrome.style())
-                    .border_style(Style::new().fg(chrome.accent)),
-            ),
-            bounds,
-        );
+        lines.push(key_line(&[("Esc", "Dismiss")], chrome));
+        let block = overlay(frame, bounds, title, chrome.accent, chrome);
+        frame.render_widget(Paragraph::new(lines).block(block), bounds);
     }
 }
 

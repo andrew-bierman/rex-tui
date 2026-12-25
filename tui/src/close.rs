@@ -1,11 +1,16 @@
-use crate::{items, targeted, text};
+use crate::{
+    items,
+    settings::Chrome,
+    surface::{key_line, overlay},
+    targeted, text,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Style},
+    style::Style,
     text::Line,
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
 };
 use serde_json::{Value, json};
 
@@ -144,7 +149,7 @@ impl CloseDialog {
         request
     }
 
-    pub(crate) fn draw(&self, frame: &mut Frame<'_>, state: &Value) {
+    pub(crate) fn draw(&self, frame: &mut Frame<'_>, state: &Value, chrome: Chrome) {
         let area = frame.area();
         let width = area.width.min(74);
         let height = area.height.min(9);
@@ -168,18 +173,16 @@ impl CloseDialog {
                     ),
                     Style::new().bold(),
                 ),
-                Line::raw("Enter / Esc Cancel    Y Confirm"),
+                key_line(&[("Enter / Esc", "Cancel"), ("Y", "Confirm")], chrome),
                 Line::raw(""),
                 Line::raw(safe_text(text(question, "description"))),
             ]
         } else {
             vec![Line::raw("Waiting for Rex…    Enter / Esc Cancel")]
         };
-        frame.render_widget(Clear, popup);
+        let block = overlay(frame, popup, " Close ", chrome.warning, chrome);
         frame.render_widget(
-            Paragraph::new(lines)
-                .block(Block::bordered().border_style(Style::new().fg(Color::Yellow)))
-                .wrap(Wrap { trim: true }),
+            Paragraph::new(lines).block(block).wrap(Wrap { trim: true }),
             popup,
         );
     }
@@ -258,7 +261,7 @@ mod tests {
 
     #[test]
     fn pane_close_shows_the_backend_scope_and_requires_confirmation() {
-        use ratatui::{Terminal, backend::TestBackend};
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
 
         for title in ["Close split shell in Work?", "Close Work?"] {
             let mut state = state();
@@ -273,15 +276,21 @@ mod tests {
             assert!(dialog.key(&state, accept, true).is_none());
             state["workspace"] = question(&state, 6);
             state["workspace"]["title"] = json!(title);
+            let chrome = Chrome {
+                background: Color::Rgb(1, 2, 3),
+                warning: Color::Rgb(4, 5, 6),
+                ..Chrome::default()
+            };
             let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
-            terminal.draw(|frame| dialog.draw(frame, &state)).unwrap();
-            let screen: String = terminal
-                .backend()
-                .buffer()
-                .content()
-                .iter()
-                .map(|cell| cell.symbol())
-                .collect();
+            terminal
+                .draw(|frame| dialog.draw(frame, &state, chrome))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let corner = &buffer[(8, 7)];
+            assert_eq!(corner.symbol(), "╭");
+            assert_eq!((corner.fg, corner.bg), (chrome.warning, chrome.background));
+            assert_eq!(buffer[(9, 8)].bg, chrome.background);
+            let screen: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
             assert!(screen.contains(title));
 
             let mut changed = state.clone();

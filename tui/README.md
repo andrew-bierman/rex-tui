@@ -285,7 +285,8 @@ The built-in `terminal` theme uses the terminal emulator's palette. To add
 the `night` theme above, save `themes/night.toml` next to your settings file
 and set any of these color roles. Unspecified roles inherit the built-in
 theme. Colors accept ANSI names, RGB hex values, and `"default"` for the
-terminal's default foreground or background.
+terminal's default foreground or background. The built-in `muted` role is
+`"default"`, which dims the terminal's own text color.
 
 ```toml
 [chrome]

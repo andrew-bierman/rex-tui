@@ -336,7 +336,7 @@ impl Default for Chrome {
             background: Color::Reset,
             accent: Color::Cyan,
             border: Color::DarkGray,
-            muted: Color::DarkGray,
+            muted: Color::Reset,
             warning: Color::Yellow,
             selection_text: None,
             selection_background: None,
@@ -347,6 +347,22 @@ impl Default for Chrome {
 impl Chrome {
     pub fn style(self) -> Style {
         Style::new().fg(self.text).bg(self.background)
+    }
+
+    /// Secondary text. The terminal's own text colour is dimmed, because bright
+    /// black is unreadable or invisible in some palettes.
+    pub fn muted(self) -> Style {
+        let style = Style::new().fg(self.muted);
+        if self.muted == Color::Reset {
+            style.add_modifier(Modifier::DIM)
+        } else {
+            style
+        }
+    }
+
+    /// Problems. Bold keeps them apart from ordinary text without colour.
+    pub fn alert(self) -> Style {
+        Style::new().fg(self.warning).bold()
     }
 
     pub fn selection(self) -> Style {
@@ -960,6 +976,9 @@ pub mod tests {
         assert_eq!(file.chrome.selection_text, Some(Color::Reset));
         assert_eq!(file.chrome.background, Color::Reset);
         assert_eq!(file.chrome.warning, Color::Yellow);
+        assert!(file.chrome.muted().add_modifier.contains(Modifier::DIM));
+        let file: ThemeFile = toml::from_str("[chrome]\nmuted = \"gray\"").unwrap();
+        assert_eq!(file.chrome.muted(), Style::new().fg(Color::Gray));
         assert!(toml::from_str::<ThemeFile>("[chrome]\nwarning = \"orange-ish\"").is_err());
     }
 

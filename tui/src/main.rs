@@ -8,6 +8,7 @@ mod pane_links;
 mod platform;
 mod selection;
 mod settings;
+mod surface;
 mod ui;
 
 use anyhow::{Context, Result, bail};
@@ -479,10 +480,11 @@ fn run(
             screen.dirty = true;
         }
         if changed || screen.dirty {
+            screen.covered = close_dialog.is_some() || link_picker.is_some();
             terminal.draw(|frame| {
                 screen.draw(frame, &state, &problem, settings_path);
                 if let Some(dialog) = &close_dialog {
-                    dialog.draw(frame, &state);
+                    dialog.draw(frame, &state, screen.settings.chrome);
                 }
                 if let Some(picker) = &link_picker {
                     picker.draw(frame, screen.settings.chrome);

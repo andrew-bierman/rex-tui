@@ -1,12 +1,17 @@
-use crate::{items, mouse::Target, selection::Grid, settings::Chrome};
+use crate::{
+    items,
+    mouse::Target,
+    selection::Grid,
+    settings::Chrome,
+    surface::{choice_line, key_line, overlay},
+};
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    text::Line,
-    widgets::{Block, Clear, Paragraph},
+    widgets::Paragraph,
 };
 use serde_json::Value;
 
@@ -211,26 +216,20 @@ impl Picker {
             .skip(start)
             .take(count)
             .map(|(index, link)| {
-                Line::styled(
-                    link.uri.as_str(),
-                    if index == self.cursor {
-                        chrome.selection()
-                    } else {
-                        chrome.style()
-                    },
+                choice_line(
+                    &link.uri,
+                    index == self.cursor,
+                    usize::from(width - 2),
+                    chrome,
                 )
             })
-            .chain([Line::raw("↑↓ Choose  Enter Open  Esc Close")])
+            .chain([key_line(
+                &[("↑↓", "Choose"), ("Enter", "Open"), ("Esc", "Close")],
+                chrome,
+            )])
             .collect::<Vec<_>>();
-        frame.render_widget(Clear, bounds);
-        frame.render_widget(
-            Paragraph::new(lines).block(
-                Block::bordered()
-                    .title(" Pane links ")
-                    .style(chrome.style()),
-            ),
-            bounds,
-        );
+        let block = overlay(frame, bounds, " Pane links ", chrome.accent, chrome);
+        frame.render_widget(Paragraph::new(lines).block(block), bounds);
     }
 }
 
