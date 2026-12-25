@@ -1,7 +1,12 @@
 name: rex-tui release
 
+# Merging a tui/Cargo.toml version bump to master publishes rex-tui-v<version>. Other
+# pushes to master find that tag already there and stop after `validate`. Pushing the tag
+# by hand still works, and a manual run is a rehearsal that never publishes.
+# The branch run creates the release itself: tags made with GITHUB_TOKEN start no workflows.
 on:
   push:
+    branches: [master]
     tags: ['rex-tui-v*']
   workflow_dispatch:
 
@@ -17,30 +22,57 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      build: ${{ steps.meta.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check tag matches tui/Cargo.toml
+      - name: Compare tui/Cargo.toml with the pushed or published tag
         id: meta
         shell: bash
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("tui/Cargo.toml", "rb"))["package"]["version"])')
+          build=true
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             test "$GITHUB_REF" = "refs/tags/rex-tui-v$version"
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # Exit status 2 means no such tag; anything else nonzero is a real failure.
+            status=0
+            git ls-remote --exit-code origin "refs/tags/rex-tui-v$version" || status=$?
+            case "$status" in
+              0) build=false; echo "rex-tui-v$version already exists. Nothing to release." ;;
+              2) echo "rex-tui-v$version is new. Releasing $GITHUB_SHA." ;;
+              *) exit "$status" ;;
+            esac
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
       - name: Test release assembly with disposable artifacts
         env:
           TMPDIR: ${{ runner.temp }}
         run: python3 scripts/test-tui-release-assembly.py
 
+  # A branch release must pass the checks master requires. Tag and manual runs skip these.
+  ci:
+    needs: validate
+    if: github.event_name == 'push' && github.ref_type == 'branch' && needs.validate.outputs.build == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  e2e:
+    needs: validate
+    if: github.event_name == 'push' && github.ref_type == 'branch' && needs.validate.outputs.build == 'true'
+    uses: ./.github/workflows/e2e.yml
+
   portable:
     needs: validate
+    if: needs.validate.outputs.build == 'true'
     uses: ./.github/workflows/tui-portable.yml
 
   arch-package:
     needs: validate
+    if: needs.validate.outputs.build == 'true'
     uses: ./.github/workflows/tui-package.yml
 
   assemble:
@@ -96,8 +128,12 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [validate, assemble]
-    if: github.event_name == 'push' && github.ref == format('refs/tags/rex-tui-v{0}', needs.validate.outputs.version)
+    needs: [validate, assemble, ci, e2e]
+    # `ci` and `e2e` are skipped for tags, so test for failures instead of the default success().
+    if: >-
+      !cancelled() && !failure() && needs.assemble.result == 'success' && github.event_name == 'push' &&
+      (github.ref == 'refs/heads/master' ||
+      github.ref == format('refs/tags/rex-tui-v{0}', needs.validate.outputs.version))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -112,14 +148,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
+          tag="rex-tui-v$VERSION"
           args=(
             --repo "$GITHUB_REPOSITORY"
-            --verify-tag
             --generate-notes
           )
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            args+=(--verify-tag)
+          else
+            # The tag may have been pushed by hand while this run was building.
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+              echo "::error::$tag was created during this run. Its own tag run publishes it."
+              exit 1
+            fi
+            args+=(--target "$GITHUB_SHA")
+          fi
           if [[ "$VERSION" == *-* ]]; then
             args+=(--prerelease --title "rex-tui $VERSION preview")
           else
             args+=(--latest --title "rex-tui v$VERSION")
           fi
-          gh release create "$GITHUB_REF_NAME" release-assets/* "${args[@]}"
+          gh release create "$tag" release-assets/* "${args[@]}"
