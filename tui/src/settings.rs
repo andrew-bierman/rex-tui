@@ -188,13 +188,16 @@ struct Chord {
 
 impl Chord {
     fn parse(value: &str) -> Result<Self> {
-        let mut parts = value.split('+').map(str::trim).peekable();
+        let mut parts: Vec<&str> = value.split('+').map(str::trim).collect();
+        // The plus key itself splits into two empty parts, as in "+" or "Alt++".
+        if parts.ends_with(&["", ""]) {
+            parts.truncate(parts.len() - 2);
+            parts.push("+");
+        }
+        let (end, prefixes) = parts.split_last().context("Expected a key")?;
+        let end = end.to_ascii_lowercase();
         let mut modifiers = KeyModifiers::empty();
-        let end = loop {
-            let part = parts.next().context("Expected a key")?;
-            if parts.peek().is_none() {
-                break part.to_ascii_lowercase();
-            }
+        for part in prefixes {
             let modifier = match part.to_ascii_lowercase().as_str() {
                 "ctrl" | "control" => KeyModifiers::CONTROL,
                 "alt" => KeyModifiers::ALT,
@@ -204,7 +207,7 @@ impl Chord {
             };
             ensure!(!modifiers.contains(modifier), "Duplicated modifier {part}");
             modifiers.insert(modifier);
-        };
+        }
         let code = match end.as_str() {
             "escape" | "esc" => KeyCode::Esc,
             "enter" => KeyCode::Enter,
@@ -530,12 +533,12 @@ impl Settings {
             }
             let chord =
                 Chord::parse(&label).with_context(|| format!("Invalid {action:?} binding"))?;
-            if keys.values().any(|binding| binding.chord == chord) {
+            if let Some((other, _)) = keys.iter().find(|(_, binding)| binding.chord == chord) {
                 // New defaults must not invalidate older custom bindings.
                 if optional_default {
                     continue;
                 }
-                bail!("Duplicate shortcut {label}");
+                bail!("Duplicate shortcut {label} for {other:?} and {action:?}");
             }
             keys.insert(action, Binding { chord, label });
         }
@@ -604,10 +607,12 @@ pub fn editor(path: &Path) -> Result<Command> {
 
 fn create_default_file(path: &Path) -> Result<()> {
     if let Some(directory) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
-        fs::create_dir_all(directory)?;
+        fs::create_dir_all(directory).with_context(|| format!("Create {}", directory.display()))?;
     }
     match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(mut file) => file.write_all(DEFAULT_FILE.as_bytes())?,
+        Ok(mut file) => file
+            .write_all(DEFAULT_FILE.as_bytes())
+            .with_context(|| format!("Write {}", path.display()))?,
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error).with_context(|| format!("Create {}", path.display())),
     }
@@ -945,6 +950,51 @@ pub mod tests {
         .unwrap();
         let error = Settings::from_file(file, Path::new("")).unwrap_err();
         assert!(error.to_string().contains("Duplicate shortcut"));
+    }
+
+    #[test]
+    fn duplicate_shortcut_errors_name_both_actions() {
+        let file = toml::from_str("[keys]\nclose_pane = \"f7\"").unwrap();
+        let error = Settings::from_file(file, Path::new("")).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("Duplicate shortcut f7"), "{message}");
+        assert!(message.contains("NextPane"), "{message}");
+        assert!(message.contains("ClosePane"), "{message}");
+    }
+
+    #[test]
+    fn the_plus_key_can_be_bound_alone_or_with_modifiers() {
+        assert_eq!(
+            Chord::parse("+").unwrap(),
+            Chord {
+                code: KeyCode::Char('+'),
+                modifiers: KeyModifiers::empty(),
+            }
+        );
+        let file = toml::from_str("[keys]\nnext_tab = \"Alt++\"").unwrap();
+        let settings = Settings::from_file(file, Path::new("")).unwrap();
+        assert_eq!(settings.shortcut(Action::NextTab), Some("Alt++"));
+        assert_eq!(
+            settings.action(KeyEvent::new(KeyCode::Char('+'), KeyModifiers::ALT)),
+            Some(Action::NextTab)
+        );
+        assert_eq!(
+            settings.action(KeyEvent::new(KeyCode::Char('+'), KeyModifiers::NONE)),
+            None
+        );
+        for invalid in ["", "Ctrl+", "++", "Ctrl+Ctrl+a", "Hyper+a", "F25"] {
+            assert!(Chord::parse(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn a_starter_file_that_cannot_be_created_names_the_path() {
+        let fixture = Fixture::new();
+        let blocker = fixture.0.join("blocker");
+        fs::write(&blocker, "").unwrap();
+        let error = create_default_file(&blocker.join("nested/settings.toml")).unwrap_err();
+        assert!(format!("{error:#}").contains("blocker"), "{error:#}");
+        assert_eq!(fs::read_to_string(&blocker).unwrap(), "");
     }
 
     #[test]

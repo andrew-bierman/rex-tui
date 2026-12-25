@@ -22,7 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const DEFAULT_COLOR: Color = Color::Reset;
 
@@ -1322,7 +1322,8 @@ fn draw_pane(
                 Some(start.as_u64()?..=end.as_u64()?)
             });
         for (x, cell) in items(row).iter().take(inner.width.into()).enumerate() {
-            let index = y as u64 * columns + x as u64;
+            // `cols` is the server's word; a huge one must not overflow.
+            let index = (y as u64).saturating_mul(columns).saturating_add(x as u64);
             while links.peek().is_some_and(|&(_, end)| end < index) {
                 links.next();
             }
@@ -1382,8 +1383,12 @@ fn draw_pane(
                 style = style.add_modifier(Modifier::UNDERLINED);
             }
             let symbol = text(cell, "text");
+            // No cell is wider than two columns: a longer symbol would be printed
+            // over whatever follows, and a zero-width one would shift the rest of
+            // the row. A two-column symbol the server counted as one is kept, as
+            // the two may simply measure it differently.
             let symbol = if cell["invisible"] == true
-                || symbol.is_empty()
+                || !(1..=2).contains(&symbol.width())
                 || (wide && x + 1 == usize::from(inner.width))
                 || symbol.chars().any(char::is_control)
             {
@@ -1884,6 +1889,78 @@ mod tests {
             assert_eq!(colors(&cells[2]), (explicit_bg, explicit_fg));
             assert!(!cells[2].modifier.contains(Modifier::REVERSED));
         }
+    }
+
+    #[test]
+    fn pane_symbols_stay_inside_their_cells() {
+        let pane = json!({"frame":{"cells":[[
+            {"text":"overflowing"},
+            {"text":"b"},
+            {"text":"\u{301}"},
+            {"text":"世"},
+            {"text":"","spacer_tail":true},
+            {"text":"e\u{301}"},
+            {"text":"界"},
+            {"text":"z"}
+        ]]}});
+        let options = Panes {
+            borders: false,
+            headers: false,
+            ..Panes::default()
+        };
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 3)).unwrap();
+        let rendered = terminal
+            .draw(|frame| {
+                draw_pane(
+                    frame,
+                    frame.area(),
+                    &pane,
+                    false,
+                    options,
+                    Chrome::default(),
+                    PaneHighlights::default(),
+                );
+            })
+            .unwrap();
+        let symbols: Vec<_> = rendered.buffer.content()[..8]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(symbols, [" ", "b", " ", "世", " ", "e\u{301}", "界", "z"]);
+    }
+
+    #[test]
+    fn pane_with_a_huge_column_count_still_draws() {
+        let pane = json!({"frame":{"cols":u64::MAX, "cells":[
+            [{"text":"a"},{"text":"b"}],
+            [{"text":"c"},{"text":"d"}]
+        ]}});
+        let options = Panes {
+            borders: false,
+            headers: false,
+            ..Panes::default()
+        };
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(2, 3)).unwrap();
+        let rendered = terminal
+            .draw(|frame| {
+                draw_pane(
+                    frame,
+                    frame.area(),
+                    &pane,
+                    false,
+                    options,
+                    Chrome::default(),
+                    PaneHighlights::default(),
+                );
+            })
+            .unwrap();
+        let symbols: String = rendered.buffer.content()[..4]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(symbols, "abcd");
     }
 
     #[test]

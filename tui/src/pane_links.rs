@@ -73,11 +73,15 @@ struct Click {
 }
 
 #[derive(Default)]
-pub(crate) struct LinkClick(Option<Click>);
+pub(crate) struct LinkClick {
+    click: Option<Click>,
+    // A Control press owns its drags and release, on a link or not.
+    held: bool,
+}
 
 impl LinkClick {
     pub(crate) fn cancel(&mut self) {
-        self.0 = None;
+        self.click = None;
     }
 
     pub(crate) fn event(
@@ -94,14 +98,16 @@ impl LinkClick {
         ) {
             return None;
         }
-        let pressed = self.0.take();
+        let pressed = self.click.take();
+        let held = std::mem::take(&mut self.held);
         if event.modifiers != KeyModifiers::CONTROL {
             return pressed.map(|_| None);
         }
         let at = Position::new(event.column, event.row);
         match event.kind {
             MouseEventKind::Down(_) => {
-                self.0 = grids
+                self.held = true;
+                self.click = grids
                     .iter()
                     .find(|grid| grid.area.contains(at))
                     .and_then(|grid| {
@@ -115,6 +121,9 @@ impl LinkClick {
                     });
                 Some(None)
             }
+            // Control pressed during a plain drag is still that drag: leave
+            // its motion and release to the gesture that began it.
+            _ if !held => None,
             MouseEventKind::Up(_) => Some(pressed.and_then(|click| {
                 if !click.target.visible(state, grids) {
                     return None;
@@ -122,7 +131,10 @@ impl LinkClick {
                 let current = link_at(click.target.pane(state)?, &click.grid, at)?;
                 (current == click.link).then_some(current.uri)
             })),
-            MouseEventKind::Drag(_) => Some(None),
+            MouseEventKind::Drag(_) => {
+                self.held = true;
+                Some(None)
+            }
             _ => None,
         }
     }
@@ -308,6 +320,41 @@ mod tests {
         changed["epoch"] = json!(3);
         assert_eq!(
             click.event(&changed, &grids, mouse(left_up, ctrl)),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn control_added_to_a_plain_drag_is_left_to_that_drag() {
+        let (state, grids) = fixture();
+        let mut click = LinkClick::default();
+        let ctrl = KeyModifiers::CONTROL;
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        let left_up = MouseEventKind::Up(MouseButton::Left);
+        // No Control press began these, so they are not a link gesture.
+        assert_eq!(click.event(&state, &grids, mouse(drag, ctrl)), None);
+        assert_eq!(click.event(&state, &grids, mouse(left_up, ctrl)), None);
+
+        // A Control press off any link still owns its own drag and release.
+        let mut away = mouse(MouseEventKind::Down(MouseButton::Left), ctrl);
+        away.column = 7;
+        assert_eq!(click.event(&state, &grids, away), Some(None));
+        assert_eq!(click.event(&state, &grids, mouse(drag, ctrl)), Some(None));
+        assert_eq!(
+            click.event(&state, &grids, mouse(left_up, ctrl)),
+            Some(None)
+        );
+        assert_eq!(click.event(&state, &grids, mouse(left_up, ctrl)), None);
+
+        // Cancelling a pressed link keeps its release away from other gestures.
+        click.event(
+            &state,
+            &grids,
+            mouse(MouseEventKind::Down(MouseButton::Left), ctrl),
+        );
+        click.cancel();
+        assert_eq!(
+            click.event(&state, &grids, mouse(left_up, ctrl)),
             Some(None)
         );
     }

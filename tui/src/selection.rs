@@ -136,11 +136,13 @@ impl Selection {
         event: MouseEvent,
         copy_on_select: bool,
     ) -> Vec<Value> {
-        if event.modifiers.contains(KeyModifiers::SHIFT) {
-            return Vec::new();
-        }
         let at = Position::new(event.column, event.row);
         if event.kind == MouseEventKind::Down(MouseButton::Left) {
+            // Shift leaves a press to the terminal's own selection. It cannot
+            // take back a drag that began here, which still needs its release.
+            if event.modifiers.contains(KeyModifiers::SHIFT) {
+                return Vec::new();
+            }
             let Some(grid) = grids.iter().find(|grid| grid.area.contains(at)) else {
                 return self.reconcile(state, grids, false).into_iter().collect();
             };
@@ -393,6 +395,38 @@ mod tests {
                 ("up".into(), 95, 4),
             ]
         );
+    }
+
+    #[test]
+    fn shift_during_a_drag_still_finishes_the_selection() {
+        let (mut state, grids) = fixture();
+        let mut selection = Selection::default();
+        let mut drag = mouse(MouseEventKind::Drag(MouseButton::Left), 25, 5);
+        let mut up = mouse(MouseEventKind::Up(MouseButton::Left), 27, 5);
+        drag.modifiers = KeyModifiers::SHIFT;
+        up.modifiers = KeyModifiers::SHIFT;
+        // Without a gesture of ours, shifted motion and release are not ours.
+        assert!(selection.mouse(&state, &grids, drag, true).is_empty());
+        assert!(selection.mouse(&state, &grids, up, true).is_empty());
+
+        let press = mouse(MouseEventKind::Down(MouseButton::Left), 21, 5);
+        selection.mouse(&state, &grids, press, true);
+        let moved = selection.mouse(&state, &grids, drag, true).pop().unwrap();
+        assert_eq!(
+            (moved["phase"].as_str(), moved["x"].as_u64()),
+            (Some("move"), Some(5))
+        );
+        let released = selection.mouse(&state, &grids, up, true).pop().unwrap();
+        assert_eq!(
+            (released["phase"].as_str(), released["x"].as_u64()),
+            (Some("up"), Some(7))
+        );
+        assert!(selection.can_copy("left"));
+        state["panes"][0]["frame"]["selection_revision"] = released["revision"].clone();
+        state["panes"][0]["frame"]["selection_text"] = json!("shifted");
+        assert_eq!(selection.take_copy(&state), Some(Ok("shifted")));
+        // The finished gesture ignores any later shifted motion.
+        assert!(selection.mouse(&state, &grids, drag, true).is_empty());
     }
 
     #[test]
