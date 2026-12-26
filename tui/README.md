@@ -21,7 +21,7 @@ mkdir -p "$PWD/dist"
   cd tui
   mise exec -- makepkg --clean
 )
-sudo pacman -U dist/rex-tui-0.1.2-1-x86_64.pkg.tar.zst
+sudo pacman -U dist/rex-tui-0.1.4-1-x86_64.pkg.tar.zst
 rex-tui
 ```
 
@@ -197,8 +197,10 @@ for a separate labwc build.
 
 Publish TUI releases under `rex-tui-v<version>` tags in the fork. Label test
 builds as prereleases. Attach the Arch package with the TUI and its private
-backend built from the same revision. Use the `pkgrel` in the tag for
-subsequent packages of the same version, for example `rex-tui-v0.1.0-3`.
+backend built from the same revision. The release workflow accepts only the
+exact `rex-tui-v<version>` tag for the version in `tui/Cargo.toml`. A tag
+that adds the `pkgrel`, such as `rex-tui-v0.1.0-3`, is not supported; see the
+[release guide](../docs/RELEASING.md).
 
 When updating the root README to a newly published preview, capture its
 GitHub release asset names and digests alongside the unmodified

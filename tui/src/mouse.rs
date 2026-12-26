@@ -158,7 +158,14 @@ impl Pointer {
     }
 
     pub fn event(&mut self, state: &Value, grids: &[Grid], event: MouseEvent) -> PointerAction {
-        if !event.modifiers.is_empty() {
+        // A modifier never starts a gesture, but a selection drag already
+        // under way keeps its motion and release, or it could never finish.
+        if !event.modifiers.is_empty()
+            && !(matches!(
+                event.kind,
+                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+            ) && self.press.as_ref().is_some_and(|press| press.dragged))
+        {
             self.cancel();
             return PointerAction::None;
         }
@@ -481,6 +488,52 @@ mod tests {
         assert!(matches!(
             pointer.event(&state, &grids, up),
             PointerAction::Selection(_)
+        ));
+    }
+
+    #[test]
+    fn modifier_during_a_selection_drag_still_delivers_its_motion_and_release() {
+        let (state, grids) = fixture();
+        let control = crossterm::event::KeyModifiers::CONTROL;
+        let mut pointer = Pointer::default();
+        pointer.event(
+            &state,
+            &grids,
+            mouse(MouseEventKind::Down(MouseButton::Left), 37, 7),
+        );
+        pointer.event(
+            &state,
+            &grids,
+            mouse(MouseEventKind::Drag(MouseButton::Left), 39, 7),
+        );
+        let mut drag = mouse(MouseEventKind::Drag(MouseButton::Left), 41, 7);
+        drag.modifiers = control;
+        assert!(matches!(
+            pointer.event(&state, &grids, drag),
+            PointerAction::Selection(event) if event.column == 41
+        ));
+        let mut up = mouse(MouseEventKind::Up(MouseButton::Left), 41, 7);
+        up.modifiers = control;
+        assert!(matches!(
+            pointer.event(&state, &grids, up),
+            PointerAction::Selection(event) if event.kind == MouseEventKind::Up(MouseButton::Left)
+        ));
+
+        // A modified release of a press that never dragged is still not a click.
+        pointer.event(
+            &state,
+            &grids,
+            mouse(MouseEventKind::Down(MouseButton::Left), 37, 7),
+        );
+        up.column = 37;
+        assert!(matches!(
+            pointer.event(&state, &grids, up),
+            PointerAction::None
+        ));
+        up.modifiers = crossterm::event::KeyModifiers::NONE;
+        assert!(matches!(
+            pointer.event(&state, &grids, up),
+            PointerAction::None
         ));
     }
 

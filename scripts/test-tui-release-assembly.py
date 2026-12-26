@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Exercise the release assembler with disposable producer artifacts."""
+"""Exercise the release assembler with disposable producer artifacts, and the install-guide check."""
 
 import hashlib
+import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import tempfile
 import unittest
 
 ASSEMBLER = Path(__file__).with_name("assemble-tui-release.py").resolve()
+INSTALL_CHECK = Path(__file__).with_name("check-tui-preview-install.py").resolve()
 PORTABLE = {
     "x86_64-unknown-linux-gnu": "tar.xz",
     "aarch64-unknown-linux-gnu": "tar.xz",
@@ -164,6 +166,50 @@ class ReleaseAssembly(unittest.TestCase):
         installers, shell, _ = self.make_installers()
         shell.write_text("#!/bin/sh\necho incomplete\n", encoding="utf-8")
         self.assert_refused("missing verified SHA-256", installers_dir=installers)
+
+
+class SourceBuildGuide(unittest.TestCase):
+    GUIDE = (
+        "# rex-tui\n\n## Install on Arch Linux and Omarchy\n\n```sh\n"
+        "sudo pacman -U dist/{package}\n```\n\n"
+        "## Releases\n\nSee rex-tui-9.9.9-9-x86_64.pkg.tar.zst in another section.\n"
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("install_check", INSTALL_CHECK)
+        cls.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.module)
+
+    def check(self, package, pkgbuild="pkgver=0.1.3\npkgrel=2\n"):
+        return self.module.check_source_build(self.GUIDE.format(package=package), pkgbuild)
+
+    def test_guide_names_the_built_package(self):
+        self.assertEqual(
+            self.check("rex-tui-0.1.3-2-x86_64.pkg.tar.zst"), "rex-tui-0.1.3-2-x86_64.pkg.tar.zst"
+        )
+
+    def test_stale_version_refused(self):
+        with self.assertRaisesRegex(ValueError, "rex-tui-0.1.3-2-x86_64.pkg.tar.zst, not rex-tui-0.1.2-2"):
+            self.check("rex-tui-0.1.2-2-x86_64.pkg.tar.zst")
+
+    def test_stale_pkgrel_refused(self):
+        with self.assertRaisesRegex(ValueError, "must install the package"):
+            self.check("rex-tui-0.1.3-1-x86_64.pkg.tar.zst")
+
+    def test_guide_without_a_package_refused(self):
+        with self.assertRaisesRegex(ValueError, "not nothing"):
+            self.module.check_source_build("## Install on Arch Linux and Omarchy\n\nmakepkg\n", "pkgver=1\npkgrel=1\n")
+
+    def test_computed_pkgver_refused(self):
+        with self.assertRaisesRegex(ValueError, "one literal pkgver"):
+            self.check("rex-tui-0.1.3-2-x86_64.pkg.tar.zst", pkgbuild="pkgrel=2\n")
+
+    def test_repository_guide_matches_its_pkgbuild(self):
+        tui = INSTALL_CHECK.parents[1] / "tui"
+        self.module.check_source_build(
+            (tui / "README.md").read_text(encoding="utf-8"), (tui / "PKGBUILD").read_text(encoding="utf-8")
+        )
 
 
 if __name__ == "__main__":

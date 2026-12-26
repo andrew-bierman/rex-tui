@@ -88,7 +88,7 @@ curl -fLO https://github.com/andrew-bierman/rex-tui/releases/download/rex-tui-v0
 ## Quick start
 
 1. Start your local Rex server or have the remote endpoint ready. [Rex server setup on Linux](https://www.superlogical.com/rex/docs/linux/installation).
-2. Run `./rex-tui` from the extracted directory in your terminal (`rex-tui` for the Arch package or `.\rex-tui.exe` in PowerShell). To run `rex-tui` from anywhere, move it into `~/.local/bin` or another directory on your `PATH`. On Unix it connects to your local Rex server by default. See the [remote hosts and profiles guide](tui/README.md#hosts-and-profiles) for other servers.
+2. Run `./rex-tui` from the extracted directory in your terminal (`rex-tui` for the Arch package or `.\rex-tui.exe` in PowerShell). To run `rex-tui` from anywhere, move it together with `rex-qt-backend` into `~/.local/bin` or another directory on your `PATH`; it does not start without the backend beside it. On Unix it connects to your local Rex server by default. See the [remote hosts and profiles guide](tui/README.md#hosts-and-profiles) for other servers.
 3. Press **F2** to create a session on the active host. Use the sidebar arrows and **Enter** to open an existing session or tab.
 
 ![rex-tui first-run screen with a connected Local Rex host and F2 shown as the shortcut to create the first session](docs/images/rex-tui-first-run.png)

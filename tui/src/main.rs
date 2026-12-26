@@ -213,6 +213,16 @@ fn resize_split(state: &Value, action: Action, kind: KeyEventKind) -> Option<Val
     Some(request)
 }
 
+/// Whether the key match in `run` handles `action` itself. Otherwise the key that asked for it
+/// goes on to the sidebar or the shell, which the Enter that picks a command must never do.
+fn runs_as_command(action: Action, sidebar: bool) -> bool {
+    match action {
+        Action::FilterSidebar | Action::MoveSidebarUp | Action::MoveSidebarDown => sidebar,
+        Action::OpenLinks => platform::LINKS_SUPPORTED,
+        _ => true,
+    }
+}
+
 fn consume_modal_key(keys: &mut HashSet<KeyCode>, key: KeyEvent, modal: bool) -> bool {
     match key.kind {
         KeyEventKind::Press | KeyEventKind::Repeat if modal => {
@@ -898,9 +908,13 @@ fn run(
                     }
                     screen.dirty = true;
                     let Some(selected) = selected else { continue };
-                    action = Some(selected);
                     screen.command_query = None;
                     screen.settings_open = false;
+                    if !runs_as_command(selected, screen.sidebar) {
+                        problem = "That command is not available here".into();
+                        continue;
+                    }
+                    action = Some(selected);
                 }
                 if screen.settings_open {
                     consume_modal_key(&mut modal_keys, key, true);
@@ -1376,6 +1390,26 @@ mod tests {
         state["dividers"] = json!([{"ratio": 0.5}]);
         state["hosts"]["pending"] = json!(true);
         assert!(resize_split(&state, down, KeyEventKind::Press).is_none());
+    }
+
+    #[test]
+    fn a_chosen_command_never_leaves_its_enter_key_to_the_sidebar_or_shell() {
+        for sidebar in [false, true] {
+            assert_eq!(
+                runs_as_command(Action::OpenLinks, sidebar),
+                platform::LINKS_SUPPORTED
+            );
+            for action in [
+                Action::FilterSidebar,
+                Action::MoveSidebarUp,
+                Action::MoveSidebarDown,
+            ] {
+                assert_eq!(runs_as_command(action, sidebar), sidebar, "{action:?}");
+            }
+            for action in [Action::NewTab, Action::ToggleFocus, Action::Quit] {
+                assert!(runs_as_command(action, sidebar), "{action:?}");
+            }
+        }
     }
 
     #[test]

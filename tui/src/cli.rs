@@ -45,7 +45,9 @@ impl Cli {
         {
             cli.backend = args.next().map(PathBuf::from);
             cli.profile = Some(PathBuf::from(
-                args.next().context("Expected a workspace profile")?,
+                args.next()
+                    .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"))
+                    .with_context(|| format!("Expected a workspace profile\n{USAGE}"))?,
             ));
         }
         while let Some(flag) = args.next() {
@@ -160,6 +162,9 @@ mod tests {
             &["--print-default-settings", "--settings", "a"],
             &["--bad"],
             &["backend"],
+            &["backend", "--version"],
+            &["backend", "--help"],
+            &["backend", ""],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }

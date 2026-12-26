@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Check the README install commands against a published GitHub preview snapshot."""
+"""Check the README install commands against a published GitHub preview snapshot.
+
+Also check that the source-build guide installs the package tui/PKGBUILD produces.
+"""
 
 import argparse
 import hashlib
@@ -101,16 +104,45 @@ def check(readme, manifest_dir):
     return tag
 
 
+def check_source_build(guide, pkgbuild):
+    """makepkg names its package from pkgver and pkgrel; the guide's `pacman -U` must agree."""
+    fields = {}
+    for key in ("pkgver", "pkgrel"):
+        values = re.findall(rf"^{key}=(\S+)$", pkgbuild, re.MULTILINE)
+        if len(values) != 1:
+            raise ValueError(f"tui/PKGBUILD must declare one literal {key}")
+        fields[key] = values[0]
+    package = f"rex-tui-{fields['pkgver']}-{fields['pkgrel']}-x86_64.pkg.tar.zst"
+    sections = re.findall(
+        r"^## Install on Arch Linux and Omarchy\n(.*?)(?=^## |\Z)", guide, re.MULTILINE | re.DOTALL
+    )
+    if len(sections) != 1:
+        raise ValueError("tui/README.md must have one Arch source-build section")
+    named = re.findall(r"rex-tui-[^\s/]*\.pkg\.tar\.zst", sections[0])
+    if named != [package]:
+        raise ValueError(
+            f"tui/README.md must install the package tui/PKGBUILD builds, {package}, "
+            f"not {', '.join(named) or 'nothing'}"
+        )
+    return package
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--readme", type=Path, default=ROOT / "README.md")
     parser.add_argument("--manifest-dir", type=Path, default=ROOT / "tui" / "releases")
+    parser.add_argument("--tui-readme", type=Path, default=ROOT / "tui" / "README.md")
+    parser.add_argument("--pkgbuild", type=Path, default=ROOT / "tui" / "PKGBUILD")
     args = parser.parse_args()
     try:
         tag = check(args.readme.read_text(encoding="utf-8"), args.manifest_dir)
+        package = check_source_build(
+            args.tui_readme.read_text(encoding="utf-8"), args.pkgbuild.read_text(encoding="utf-8")
+        )
     except (KeyError, OSError, ValueError) as error:
         parser.exit(1, f"Preview install check failed: {error}\n")
     print(f"{tag}: verified six platform commands and SHA256SUMS")
+    print(f"{package}: verified the source-build install command")
 
 
 if __name__ == "__main__":
