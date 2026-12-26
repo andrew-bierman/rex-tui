@@ -340,7 +340,7 @@ impl Default for Chrome {
             accent: Color::Cyan,
             border: Color::DarkGray,
             muted: Color::DarkGray,
-            warning: Color::Yellow,
+            warning: Color::LightRed,
             selection_text: None,
             selection_background: None,
         }
@@ -355,6 +355,8 @@ impl Chrome {
     pub fn selection(self) -> Style {
         match (self.selection_text, self.selection_background) {
             (None, None) => self.style().add_modifier(Modifier::REVERSED).bold(),
+            // A theme that only sets the text still needs a visible row.
+            (Some(text), None) => self.style().fg(text).bg(self.accent).bold(),
             (text, background) => self
                 .style()
                 .fg(text.unwrap_or(self.text))
@@ -1009,7 +1011,8 @@ pub mod tests {
         assert_eq!(file.chrome.accent, Color::Rgb(0xab, 0x12, 0xcd));
         assert_eq!(file.chrome.selection_text, Some(Color::Reset));
         assert_eq!(file.chrome.background, Color::Reset);
-        assert_eq!(file.chrome.warning, Color::Yellow);
+        assert_eq!(file.chrome.warning, Color::LightRed);
+        assert_eq!(file.chrome.selection().bg, Some(file.chrome.accent));
         assert!(toml::from_str::<ThemeFile>("[chrome]\nwarning = \"orange-ish\"").is_err());
     }
 

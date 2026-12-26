@@ -1,11 +1,17 @@
-use crate::{items, selection::Grid, settings::Chrome, targeted, text};
+use crate::{
+    items,
+    selection::Grid,
+    settings::Chrome,
+    style::{fit, popup},
+    targeted, text,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
     style::Style,
     text::Line,
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -356,7 +362,7 @@ impl Menu {
         let title = if label.is_empty() {
             " Pane ".into()
         } else {
-            format!(" {label} ")
+            format!(" {} ", fit(&label, usize::from(bounds.width) - 4))
         };
         let mut lines: Vec<_> = Choice::ITEMS
             .iter()
@@ -369,21 +375,19 @@ impl Menu {
                     );
                 }
                 if self.cursor == index {
-                    Line::styled(format!("› {label}"), chrome.selection())
+                    Line::styled(
+                        format!("› {label:<width$}", width = usize::from(bounds.width) - 4),
+                        chrome.selection(),
+                    )
                 } else {
                     Line::raw(format!("  {label}"))
                 }
             })
             .collect();
-        lines.push(Line::styled("Esc Dismiss", Style::new().fg(chrome.muted)));
+        lines.push(Line::styled("  Esc Dismiss", Style::new().bold()));
         frame.render_widget(Clear, bounds);
         frame.render_widget(
-            Paragraph::new(lines).block(
-                Block::bordered()
-                    .title(title)
-                    .style(chrome.style())
-                    .border_style(Style::new().fg(chrome.accent)),
-            ),
+            Paragraph::new(lines).block(popup(chrome, &title, bounds.width)),
             bounds,
         );
     }

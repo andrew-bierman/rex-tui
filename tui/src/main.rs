@@ -8,6 +8,7 @@ mod pane_links;
 mod platform;
 mod selection;
 mod settings;
+mod style;
 mod ui;
 
 use anyhow::{Context, Result, bail};
@@ -489,13 +490,22 @@ fn run(
             screen.dirty = true;
         }
         if changed || screen.dirty {
+            let no_color = crossterm::style::Colored::ansi_color_disabled_memoized();
+            if no_color {
+                // Without theme colors, selection falls back to reverse video.
+                screen.settings.chrome = Default::default();
+            }
+            screen.modal = close_dialog.is_some() || link_picker.is_some();
             terminal.draw(|frame| {
                 screen.draw(frame, &state, &problem, settings_path);
                 if let Some(dialog) = &close_dialog {
-                    dialog.draw(frame, &state);
+                    dialog.draw(frame, &state, screen.settings.chrome);
                 }
                 if let Some(picker) = &link_picker {
                     picker.draw(frame, screen.settings.chrome);
+                }
+                if no_color {
+                    style::strip_colors(frame.buffer_mut());
                 }
             })?;
             screen.dirty = false;
@@ -937,7 +947,7 @@ fn run(
                         (KeyCode::PageDown, KeyModifiers::NONE) if screen.help_tab => {
                             screen.help_offset = (screen.help_offset + help_page).min(last);
                         }
-                        (KeyCode::Char('e'), KeyModifiers::NONE) => {
+                        (KeyCode::Char('e' | 'E'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                             screen.help_tab = false;
                             mouse_capture.set(false)?;
                             problem = match edit_settings(terminal, settings_path)? {
@@ -945,7 +955,7 @@ fn run(
                                 Err(error) => format!("{error:#}"),
                             };
                         }
-                        (KeyCode::Char('r'), KeyModifiers::NONE) => {
+                        (KeyCode::Char('r' | 'R'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                             screen.help_tab = false;
                             problem = reload_settings(&mut screen, settings_path);
                         }

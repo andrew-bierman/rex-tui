@@ -301,6 +301,11 @@ selection_text = "#102625"
 selection_background = "#84dcc6"
 ```
 
+A heavy border marks the area that has the keyboard. In pane headers, `▸`
+marks the focused pane and `▹` the current pane while the keyboard is
+elsewhere. Set `NO_COLOR` to turn off all colors, including pane output;
+selection and focus stay visible.
+
 Named themes style the interface. Pane color settings also control how
 terminal output uses the emulator palette.
 

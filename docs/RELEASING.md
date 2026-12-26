@@ -5,12 +5,15 @@ Use `andrew-bierman/rex-tui`, its default branch `master`, and the
 [Rex Rune’s signed Linux release instructions](releases.md) apply to the
 desktop client.
 
-## Before tagging
+## Before merging the version bump
+
+Merging a new `tui/Cargo.toml` version to `master` publishes it, so finish these
+steps on the version-bump PR first.
 
 1. Merge the verified prerequisite PRs, including release assembly and the
-   native Linux package smoke tests. Branch rehearsals and tag runs use the
-   same assembly job. Publishing requires a push of the exact manifest tag
-   and verifies that tag exists in the fork.
+   native Linux package smoke tests. Branch rehearsals and release runs use the
+   same assembly job. Publishing requires a push to `master` with a version
+   that has no tag yet, or a push of the exact manifest tag.
    For another tagged preview, choose a new TUI manifest version and align
    `tui/Cargo.toml`, the `rex-tui` entry in `tui/Cargo.lock`, `tui/dist.toml`,
    and `tui/PKGBUILD`. Use exactly `rex-tui-vX.Y.Z` for that version and start
@@ -23,8 +26,8 @@ desktop client.
    Keep the running `rex.service` and the host’s Tailscale and network settings
    untouched. Record the exact commit and results.
 3. Run a manual branch rehearsal from the fork’s **Actions → rex-tui release**
-   page by selecting **Run workflow** and selecting `master`. Record the
-   run URL and check that its full head SHA matches the merged candidate.
+   page by selecting **Run workflow** and selecting the version-bump branch.
+   Record the run URL and check that its full head SHA matches the PR head.
    Require successful validation, packaging and assembly, with publishing
    skipped. Assembly builds the `cargo-dist` shell and PowerShell installers
    (`rex-tui-installer.sh` and checksum-patched `rex-tui-installer.ps1`), checks
@@ -39,12 +42,16 @@ desktop client.
    same revision, and Linux portable archives must meet the glibc 2.35
    baseline.
 
-## Tag, verify, and update the install guide
+## Publish, verify, and update the install guide
 
-1. The authorized operator tags the rehearsed default-branch commit and
-   pushes that tag to the fork. The tag workflow rebuilds the six packages,
-   generates the shell and PowerShell installers, and publishes a GitHub
-   release with `SHA256SUMS`. Stable `rex-tui-vX.Y.Z` tags publish a normal
+1. The authorized operator merges the rehearsed version-bump PR. The workflow
+   runs CI and Client E2E on the merged commit, rebuilds the six packages,
+   generates the shell and PowerShell installers, and publishes the
+   `rex-tui-vX.Y.Z` tag and a GitHub release with `SHA256SUMS`. If the run
+   fails, rerun it or merge a fix; pushes to `master` retry while the tag is
+   missing. Pushing the tag by hand also publishes, without the CI and
+   Client E2E jobs. Rex Rune’s `v*` tags stay manual.
+   Stable `rex-tui-vX.Y.Z` tags publish a normal
    release marked latest (so `/releases/latest` resolves); prerelease tags
    containing a hyphen (for example `rex-tui-vX.Y.Z-rc.1`) publish as a
    prerelease. Check the workflow’s tag, commit, and conclusion before linking
