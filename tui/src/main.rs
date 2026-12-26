@@ -24,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Default)]
@@ -37,7 +37,7 @@ struct Inbox {
 
 struct Backend {
     child: Child,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
     inbox: Arc<Mutex<Inbox>>,
 }
 
@@ -90,7 +90,7 @@ impl Backend {
         });
         Ok(Self {
             child,
-            input,
+            input: Some(input),
             inbox,
         })
     }
@@ -99,13 +99,28 @@ impl Backend {
         message["version"] = json!(3);
         let mut bytes = serde_json::to_vec(&message)?;
         bytes.push(b'\n');
-        self.input.write_all(&bytes)?;
+        self.input
+            .as_mut()
+            .context("Rex backend input is closed")?
+            .write_all(&bytes)?;
         Ok(())
     }
 }
 
 impl Drop for Backend {
     fn drop(&mut self) {
+        // Ask the backend to stop, as its protocol provides, so it saves its settings and
+        // ends its host connections, SSH tunnels and downloads. A kill would skip all of it.
+        // Closing stdin ends it too if the request cannot be written.
+        let _ = self.send(json!({"op": "shutdown"}));
+        self.input = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Ok(Some(_)) | Err(_) => return,
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -1261,6 +1276,40 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_backend_lets_it_shut_down_instead_of_killing_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = settings::tests::Fixture::new();
+        let script = fixture.0.join("backend.sh");
+        let marker = fixture.0.join("shut-down");
+        let ready = fixture.0.join("ready");
+        // A backend that saves its settings and stops its hosts only once it is asked to
+        // shut down. `$2` is the profile path the TUI passes after `--config`.
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '{{\"type\":\"hello\",\"version\":3}}\\n'\n: > {ready:?}\n\
+                 IFS= read -r line\nsleep 0.2\nprintf '%s' \"$line\" > \"$2\"\n",
+                ready = ready
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let backend = Backend::start(script, marker.clone(), false).unwrap();
+        while !ready.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(backend);
+        let line = std::fs::read_to_string(&marker)
+            .expect("the backend was killed before it could shut down");
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap(),
+            json!({"op": "shutdown", "version": 3})
+        );
+    }
 
     #[test]
     fn tab_reordering_targets_the_active_tab_and_stops_at_the_boundaries() {
