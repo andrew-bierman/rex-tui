@@ -60,8 +60,16 @@ impl Backend {
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let sender = Arc::clone(&inbox);
         std::thread::spawn(move || {
-            for line in BufReader::new(output).lines().map_while(Result::ok) {
-                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            // Read bytes, not `String`s: a line that is not UTF-8 is skipped like any other
+            // line that is not a message, instead of ending the stream and the session.
+            let mut reader = BufReader::new(output);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                if !matches!(reader.read_until(b'\n', &mut line), Ok(read) if read > 0) {
+                    break;
+                }
+                let Ok(value) = serde_json::from_slice::<Value>(&line) else {
                     continue;
                 };
                 if value["type"] == "state" {
@@ -1309,6 +1317,38 @@ mod tests {
             serde_json::from_str::<Value>(&line).unwrap(),
             json!({"op": "shutdown", "version": 3})
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_line_that_is_not_utf8_does_not_end_the_backend_stream() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = settings::tests::Fixture::new();
+        let script = fixture.0.join("backend.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '{\"type\":\"hello\",\"version\":3}\\n'\nprintf '\\377\\376\\n'\n\
+             printf '{\"type\":\"state\",\"connected\":true}\\n'\nIFS= read -r line\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let backend = Backend::start(script, fixture.0.join("profile"), false).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let inbox = backend.inbox.lock().unwrap();
+            if inbox.state.is_some() || inbox.closed || Instant::now() > deadline {
+                assert!(
+                    !inbox.closed && inbox.state.is_some(),
+                    "one undecodable line ended the stream (closed: {}, state: {:?})",
+                    inbox.closed,
+                    inbox.state
+                );
+                break;
+            }
+            drop(inbox);
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
