@@ -107,31 +107,56 @@ impl Backend {
         message["version"] = json!(3);
         let mut bytes = serde_json::to_vec(&message)?;
         bytes.push(b'\n');
-        self.input
-            .as_mut()
-            .context("Rex backend input is closed")?
-            .write_all(&bytes)?;
-        Ok(())
+        let written = match self.input.as_mut() {
+            Some(input) => input.write_all(&bytes).and_then(|()| input.flush()),
+            None => Err(std::io::ErrorKind::BrokenPipe.into()),
+        };
+        written.map_err(|error| self.write_failed(error))
+    }
+
+    /// A write fails because the backend is gone. Say why it went, in its own words if it
+    /// gave any, instead of the bare `Broken pipe` the write reports.
+    fn write_failed(&self, error: std::io::Error) -> anyhow::Error {
+        let problem = self.inbox.lock().map(|inbox| inbox.problem.clone());
+        match problem {
+            Ok(Some(problem)) if !problem.is_empty() => anyhow::anyhow!("{problem}"),
+            _ => anyhow::Error::new(error).context("Rex backend input is closed"),
+        }
     }
 }
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        // Ask the backend to stop, as its protocol provides, so it saves its settings and
-        // ends its host connections, SSH tunnels and downloads. A kill would skip all of it.
-        // Closing stdin ends it too if the request cannot be written.
-        let _ = self.send(json!({"op": "shutdown"}));
-        self.input = None;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            match self.child.try_wait() {
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                Ok(Some(_)) | Err(_) => return,
-            }
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop_child(
+            &mut self.child,
+            self.input.take(),
+            b"{\"op\":\"shutdown\",\"version\":3}\n".to_vec(),
+            Duration::from_secs(5),
+        );
     }
+}
+
+/// Ask the backend to stop, as its protocol provides, so it saves its settings and ends its
+/// host connections, SSH tunnels and downloads. A kill would skip all of it. Closing stdin
+/// ends it too if the request cannot be written. The write happens off this thread: a
+/// backend that has stopped reading with a full pipe would block it forever, and the grace
+/// period below, then the kill, is what ends such a backend.
+fn stop_child(child: &mut Child, input: Option<ChildStdin>, request: Vec<u8>, grace: Duration) {
+    if let Some(mut input) = input {
+        std::thread::spawn(move || {
+            let _ = input.write_all(&request).and_then(|()| input.flush());
+            drop(input);
+        });
+    }
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(Some(_)) | Err(_) => return,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -1349,6 +1374,60 @@ mod tests {
             drop(inbox);
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_backend_that_stopped_reading_does_not_hang() {
+        // `sleep` never reads stdin, and the request is larger than a pipe holds, so
+        // writing it would block for good on the calling thread.
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take();
+        let started = Instant::now();
+        stop_child(
+            &mut child,
+            input,
+            vec![b'x'; 4 << 20],
+            Duration::from_millis(200),
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(matches!(child.try_wait(), Ok(Some(_))), "killed and reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_reports_why_the_backend_went_away() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = settings::tests::Fixture::new();
+        let script = fixture.0.join("backend.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '{\"type\":\"error\",\"message\":\"Rex server refused the profile\"}\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut backend = Backend::start(script, fixture.0.join("profile"), false).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !backend.inbox.lock().unwrap().closed {
+            assert!(Instant::now() < deadline, "backend never closed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let message = (0..50)
+            .find_map(|_| {
+                let error = backend.send(json!({"op": "claim"})).err();
+                if error.is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                error
+            })
+            .expect("writing to an exited backend fails")
+            .to_string();
+        assert_eq!(message, "Rex server refused the profile");
     }
 
     #[test]
