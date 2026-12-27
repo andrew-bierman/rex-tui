@@ -980,6 +980,22 @@ fn partial_names_have_one_exact_shape() {
     }
 }
 
+#[test]
+fn a_recorded_name_with_wide_characters_is_refused_without_panicking() {
+    let uuid = "0123abcd-0123-4abc-89ab-0123456789ab";
+    // The uuid's 36 bytes are cut from the end of a name that a damaged or hand-edited records
+    // file can fill with multi-byte characters: the cut then lands inside one.
+    for name in [
+        format!(".{}é.rex-part", "日".repeat(13)),
+        format!(".{}é.rex-part", "🧑".repeat(9)),
+        format!(".{}é.rex-part", "x".repeat(40)),
+    ] {
+        assert!(!is_partial_name(&name), "{name:?}");
+    }
+    // A real name with such characters in its stem is still one.
+    assert!(is_partial_name(&format!(".日本語.txt.{uuid}.rex-part")));
+}
+
 fn leftover(dir: &Path, name: &str, pid: u32, started: u64) -> Record {
     Record {
         dir: dir.into(),

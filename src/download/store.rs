@@ -552,7 +552,13 @@ pub fn is_partial_name(name: &str) -> bool {
     if name.len() > name::MAX_NAME || name.contains(['/', '\0']) || inner.len() < 38 {
         return false;
     }
-    let (stem, uuid) = inner.split_at(inner.len() - 36);
+    // The name comes from a records file that may be damaged: a cut inside a multi-byte
+    // character is not one of ours, and `split_at` would panic on it.
+    let at = inner.len() - 36;
+    if !inner.is_char_boundary(at) {
+        return false;
+    }
+    let (stem, uuid) = inner.split_at(at);
     let Some(stem) = stem.strip_suffix('.') else {
         return false;
     };
