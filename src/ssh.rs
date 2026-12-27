@@ -453,7 +453,7 @@ impl Tunnel {
     }
 
     fn exit_error(&self, status: std::process::ExitStatus) -> anyhow::Error {
-        let problem = key_problem(&self.stderr.lock().expect("ssh stderr"));
+        let problem = key_problem(&self.stderr.lock().unwrap_or_else(|e| e.into_inner()));
         problem.map_or_else(
             || anyhow::anyhow!("{}", self.exit_message(status)),
             Into::into,
@@ -461,7 +461,7 @@ impl Tunnel {
     }
 
     fn exit_message(&self, status: std::process::ExitStatus) -> String {
-        let stderr = self.stderr.lock().expect("ssh stderr");
+        let stderr = self.stderr.lock().unwrap_or_else(|e| e.into_inner());
         match last_line(&stderr) {
             Some(line) => format!("ssh {}: {line}", self.target.destination()),
             None if status.success() => {
@@ -497,12 +497,20 @@ async fn drain(mut pipe: tokio::process::ChildStderr, sink: Arc<Mutex<String>>) 
         if n == 0 {
             break;
         }
-        let mut text = sink.lock().expect("ssh stderr");
-        text.push_str(&String::from_utf8_lossy(&buffer[..n]));
-        if text.len() > 8192 {
-            let cut = text.len() - 4096;
-            text.drain(..cut);
-        }
+        // A poisoned lock still holds usable text; never let it take the reader down.
+        let mut text = sink.lock().unwrap_or_else(|e| e.into_inner());
+        push_bounded(&mut text, &buffer[..n]);
+    }
+}
+
+/// Appends `bytes` to the captured stderr, keeping about the last 4 KiB once it passes 8 KiB.
+/// The cut moves forward to a character boundary: lossy decoding makes 3-byte replacement
+/// characters and ssh may print non-ASCII, and `String::drain` panics inside a character.
+fn push_bounded(text: &mut String, bytes: &[u8]) {
+    text.push_str(&String::from_utf8_lossy(bytes));
+    if text.len() > 8192 {
+        let cut = text.ceil_char_boundary(text.len() - 4096);
+        text.drain(..cut);
     }
 }
 
@@ -617,6 +625,49 @@ async fn lookup(target: &Target, ssh: &std::ffi::OsStr) -> Result<(String, Strin
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_stderr_is_trimmed_on_a_character_boundary() {
+        // 9000 bytes of 3-byte characters: the cut at len - 4096 = 4904 is inside one.
+        let mut text = String::new();
+        push_bounded(&mut text, "日".repeat(3000).as_bytes());
+        assert!(text.len() <= 4096 + 2 && text.len() >= 4096 - 2);
+        assert!(text.chars().all(|c| c == '日'));
+        // Invalid UTF-8 becomes 3-byte replacement characters; it must not panic either.
+        push_bounded(&mut text, &[0xff; 3000]);
+        assert!(text.ends_with('\u{fffd}'));
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_stderr_lock_still_reports_why_the_forward_ended() {
+        let child = tokio::process::Command::new("sh")
+            .args(["-c", "exit 3"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let target = Target::parse("ssh://me@box").unwrap().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut tunnel = Tunnel::adopt(child, &target, temp.path().join("rex-tunnel.sock"));
+        // A thread that panicked while holding the lock poisons it.
+        let sink = tunnel.stderr.clone();
+        let _ = std::thread::spawn(move || {
+            let mut text = sink.lock().unwrap();
+            text.push_str("me@box: Permission denied (publickey).\n");
+            panic!("poison the lock");
+        })
+        .join();
+        assert!(tunnel.stderr.is_poisoned());
+        let error = tokio::time::timeout(Duration::from_secs(5), tunnel.closed())
+            .await
+            .expect("the login ended");
+        assert!(
+            error.to_string().contains("Permission denied"),
+            "the captured text survives the poisoning: {error}"
+        );
+    }
 
     #[test]
     fn only_key_errors_are_classified_and_change_takes_priority() {
