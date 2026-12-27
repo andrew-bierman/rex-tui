@@ -26,9 +26,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tui-portable-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   portable:
     name: ${{ matrix.target }}
+    if: github.event_name != 'pull_request' || !contains(matrix.target, 'apple-darwin')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -68,6 +73,9 @@ jobs:
         with:
           python-version: '3.12'
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: runner.os == 'Windows'
         with:
