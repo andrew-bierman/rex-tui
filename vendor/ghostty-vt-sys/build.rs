@@ -15,11 +15,15 @@
 
 use std::env;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+
+const NETWORK_RETRY_DELAYS_SECS: [u64; 2] = [2, 5];
 
 /// Pinned Ghostty source, parsed from `GHOSTTY.lock`.
 struct Lock {
@@ -274,6 +278,27 @@ fn download_and_extract(lock: &Lock, src: &Path) {
 }
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    let total_attempts = NETWORK_RETRY_DELAYS_SECS.len() + 1;
+    let mut last_error = String::new();
+    for attempt in 0..total_attempts {
+        match fetch_once(url) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => {
+                last_error = error;
+                if let Some(&delay) = NETWORK_RETRY_DELAYS_SECS.get(attempt) {
+                    println!(
+                        "cargo:warning=ghostty-vt-sys: tarball download failed (attempt {}/{total_attempts}): {last_error}; retrying in {delay}s",
+                        attempt + 1
+                    );
+                    thread::sleep(Duration::from_secs(delay));
+                }
+            }
+        }
+    }
+    Err(last_error)
+}
+
+fn fetch_once(url: &str) -> Result<Vec<u8>, String> {
     use ureq::tls::{TlsConfig, TlsProvider};
     // Cargo.toml picks the TLS backend per build host: the OS stack on macOS
     // and Windows, rustls elsewhere. ureq still has to be told which one.
@@ -395,33 +420,37 @@ fn build_tree(src: &Path, lock: &Lock, target: &str) {
     let cache = out_dir.join("zig-cache");
     let cpu = env::var("GHOSTTY_VT_CPU").unwrap_or_else(|_| "baseline".to_owned());
 
-    let mut build = Command::new(&zig);
-    build
-        .arg("build")
-        .arg("-Demit-lib-vt")
-        .arg("-Doptimize=ReleaseFast")
-        .arg("-Dsimd=true")
-        .arg(format!("-Dtarget={}", zig_target(target)))
-        .arg(format!("-Dcpu={cpu}"))
-        .arg(format!("-Dversion-string={version}"))
-        .arg("-Demit-xcframework=false")
-        .arg("-Demit-themes=false")
-        .arg("--prefix")
-        .arg(&prefix)
-        .arg("--cache-dir")
-        .arg(&cache)
-        .current_dir(src);
-
-    if let Some(dir) = env::var_os("GHOSTTY_ZIG_SYSTEM_DIR").map(PathBuf::from) {
+    let system_dir = env::var_os("GHOSTTY_ZIG_SYSTEM_DIR").map(PathBuf::from);
+    if let Some(dir) = &system_dir {
         assert!(
             dir.is_dir(),
             "GHOSTTY_ZIG_SYSTEM_DIR is not a directory: {}",
             dir.display()
         );
-        build.arg("--system").arg(&dir);
     }
 
-    run(build, "zig build");
+    run_zig_build(|| {
+        let mut build = Command::new(&zig);
+        build
+            .arg("build")
+            .arg("-Demit-lib-vt")
+            .arg("-Doptimize=ReleaseFast")
+            .arg("-Dsimd=true")
+            .arg(format!("-Dtarget={}", zig_target(target)))
+            .arg(format!("-Dcpu={cpu}"))
+            .arg(format!("-Dversion-string={version}"))
+            .arg("-Demit-xcframework=false")
+            .arg("-Demit-themes=false")
+            .arg("--prefix")
+            .arg(&prefix)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .current_dir(src);
+        if let Some(dir) = &system_dir {
+            build.arg("--system").arg(dir);
+        }
+        build
+    });
 
     let lib_dir = prefix.join("lib");
     let lib_name = if target.ends_with("windows-msvc") {
@@ -515,11 +544,53 @@ fn zig_version(zig: &Path) -> Result<String, String> {
     Ok(version)
 }
 
-fn run(mut command: Command, context: &str) {
-    let status = command
-        .status()
-        .unwrap_or_else(|error| panic!("failed to execute {context}: {error}"));
-    assert!(status.success(), "{context} failed with status {status}");
+fn run_zig_build(make_command: impl Fn() -> Command) {
+    let total_attempts = NETWORK_RETRY_DELAYS_SECS.len() + 1;
+    for attempt in 0..total_attempts {
+        let output = make_command()
+            .output()
+            .unwrap_or_else(|error| panic!("failed to execute zig build: {error}"));
+        if output.status.success() {
+            let _ = io::stdout().write_all(&output.stdout);
+            let _ = io::stderr().write_all(&output.stderr);
+            return;
+        }
+
+        let stderr_text = String::from_utf8_lossy(&output.stderr);
+        if let Some(&delay) = NETWORK_RETRY_DELAYS_SECS.get(attempt)
+            && is_transient_zig_fetch_error(&stderr_text)
+        {
+            println!(
+                "cargo:warning=ghostty-vt-sys: zig build hit a transient remote fetch error (attempt {}/{total_attempts}); retrying in {delay}s",
+                attempt + 1
+            );
+            thread::sleep(Duration::from_secs(delay));
+            continue;
+        }
+
+        let _ = io::stdout().write_all(&output.stdout);
+        let _ = io::stderr().write_all(&output.stderr);
+        panic!("zig build failed with status {}", output.status);
+    }
+}
+
+fn is_transient_zig_fetch_error(stderr: &str) -> bool {
+    const PATTERNS: &[&str] = &[
+        "unable to discover remote git server capabilities",
+        "unable to connect to server",
+        "ProtocolError",
+        "ConnectionResetByPeer",
+        "ConnectionRefused",
+        "ConnectionTimedOut",
+        "TemporaryNameServerFailure",
+        "NameServerFailure",
+        "HttpConnectionClosing",
+        "UnexpectedEndOfStream",
+        "TlsInitializationFailed",
+        "NetworkUnreachable",
+        "TimedOut",
+    ];
+    PATTERNS.iter().any(|pattern| stderr.contains(pattern))
 }
 
 fn zig_target(target: &str) -> &'static str {

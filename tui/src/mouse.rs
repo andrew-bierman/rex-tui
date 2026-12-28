@@ -160,12 +160,11 @@ impl Pointer {
     pub fn event(&mut self, state: &Value, grids: &[Grid], event: MouseEvent) -> PointerAction {
         // A modifier never starts a gesture, but a selection drag already
         // under way keeps its motion and release, or it could never finish.
-        if !event.modifiers.is_empty()
-            && !(matches!(
-                event.kind,
-                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
-            ) && self.press.as_ref().is_some_and(|press| press.dragged))
-        {
+        let active_selection_drag = matches!(
+            event.kind,
+            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+        ) && self.press.as_ref().is_some_and(|press| press.dragged);
+        if !event.modifiers.is_empty() && !active_selection_drag {
             self.cancel();
             return PointerAction::None;
         }
