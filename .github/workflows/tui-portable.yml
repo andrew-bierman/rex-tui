@@ -40,6 +40,7 @@ jobs:
       matrix:
         include: ${{ github.event_name == 'pull_request' && fromJSON('[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","archive":"tar.xz","dist-sha256":"7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-22.04-arm","archive":"tar.xz","dist-sha256":"58efb33edf01342875bfd0c3ce2befa9d73075579ca1b3e5dd75b98c88f92e83"},{"target":"x86_64-pc-windows-msvc","runner":"windows-2025","archive":"zip","dist-sha256":"7bb53fbc998321f77a3bbb044084a52747c8ed041cf6d6a604802aa57b9c80c6"}]') || fromJSON('[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","archive":"tar.xz","dist-sha256":"7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-22.04-arm","archive":"tar.xz","dist-sha256":"58efb33edf01342875bfd0c3ce2befa9d73075579ca1b3e5dd75b98c88f92e83"},{"target":"x86_64-apple-darwin","runner":"macos-15-intel","archive":"tar.xz","dist-sha256":"6aa89bb1e7c18f51ae8b148ce2fc6ab00ac46ed8173d4f2ed9afa12101218773"},{"target":"aarch64-apple-darwin","runner":"macos-26","archive":"tar.xz","dist-sha256":"d1eec30e63eed23e5a5bd48fe96eae314799811bffca254ec1d2264638ba1890"},{"target":"x86_64-pc-windows-msvc","runner":"windows-2025","archive":"zip","dist-sha256":"7bb53fbc998321f77a3bbb044084a52747c8ed041cf6d6a604802aa57b9c80c6"}]') }}
     env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       TARGET: ${{ matrix.target }}
       ARCHIVE_EXTENSION: ${{ matrix.archive }}
       DIST_SHA256: ${{ matrix.dist-sha256 }}
@@ -52,8 +53,23 @@ jobs:
         with:
           python-version: '3.12'
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - name: Configure Zig global cache
+        shell: bash
+        run: |
+          cache_dir="$RUNNER_TEMP/zig-global-cache"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cache_dir="$(cygpath -w "$cache_dir")"
+          fi
+          echo "ZIG_GLOBAL_CACHE_DIR=$cache_dir" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}
+          key: zig-global-v1-${{ matrix.runner }}-${{ runner.arch }}-${{ hashFiles('vendor/ghostty-vt-sys/GHOSTTY.lock', 'mise.toml') }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: |
+            .
+            tui
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: runner.os == 'Windows'
@@ -67,7 +83,7 @@ jobs:
           url=$(sed -n 's/^url = //p' "$lock" | tr -d '\r')
           checksum=$(sed -n 's/^sha256 = //p' "$lock" | tr -d '\r')
           mkdir -p target/ghostty-source
-          curl --proto '=https' --tlsv1.2 -fsSLo target/ghostty-source.tar.gz "$url"
+          curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 --retry-connrefused -fsSLo target/ghostty-source.tar.gz "$url"
           echo "$checksum  target/ghostty-source.tar.gz" | sha256sum -c -
           "$SYSTEMROOT/System32/tar.exe" -xzf "$(cygpath -w "$PWD/target/ghostty-source.tar.gz")" \
             -C "$(cygpath -w "$PWD/target/ghostty-source")" --strip-components=1
