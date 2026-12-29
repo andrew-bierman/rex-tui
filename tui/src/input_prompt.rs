@@ -233,7 +233,7 @@ impl InputPrompt {
                 .map_or(0, str::len)
     }
 
-    /// The start of the grapheme holding `offset`, which must come before the cursor.
+    /// The start of the grapheme holding `offset`, which must not be past the cursor.
     fn grapheme_start(&self, offset: usize) -> usize {
         self.draft[..self.cursor]
             .grapheme_indices(true)
@@ -1010,6 +1010,16 @@ mod tests {
             prompt.key(&state, key, true);
             assert_eq!(prompt.error.is_none(), clears, "{key:?}");
         }
+        let mut prompt = InputPrompt::rename(&state, RenameTarget::Session, 17).unwrap();
+        place(&mut prompt, "one |two");
+        prompt.error = Some("Enter a session name".into());
+        // A paste with nothing printable changes nothing.
+        prompt.insert("\u{1b}\0");
+        assert_eq!(marked(&prompt), "one |two");
+        assert!(prompt.error.is_some());
+        prompt.insert("more ");
+        assert_eq!(marked(&prompt), "one more |two");
+        assert!(prompt.error.is_none());
     }
 
     #[test]
@@ -1052,11 +1062,17 @@ mod tests {
     #[test]
     fn unknown_modified_keys_are_swallowed() {
         let both = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let control_shift = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+        let alt_shift = KeyModifiers::ALT | KeyModifiers::SHIFT;
         for key in [
             ctrl(KeyCode::Char('q')),
             alt(KeyCode::Char('q')),
             KeyEvent::new(KeyCode::Char('b'), both),
             KeyEvent::new(KeyCode::Char('w'), both),
+            // A chord is an exact match, and Shift never turns one into typed text.
+            KeyEvent::new(KeyCode::Char('A'), control_shift),
+            KeyEvent::new(KeyCode::Char('w'), control_shift),
+            KeyEvent::new(KeyCode::Char('B'), alt_shift),
             ctrl(KeyCode::Enter),
             alt(KeyCode::Enter),
             ctrl(KeyCode::Up),
