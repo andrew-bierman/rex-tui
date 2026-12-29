@@ -1,0 +1,29 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "rex-bridge",
+  "name": "Rex Bridge",
+  "version": "0.1.0",
+  "description": "Exposes Orca workspaces, agents, and terminals to Rex over a local NDJSON-RPC Unix domain socket.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.260"
+  },
+  "pluginApi": 1,
+  "main": "src/main.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "terminal:read" },
+    { "kind": "terminal:send" }
+  ],
+  "contributes": {
+    "events": [
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" },
+      { "on": "agent.status.changed" }
+    ]
+  }
+}

@@ -33,6 +33,25 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/check-tui-preview-install.py
 
+  orca-plugin:
+    name: Orca binding plugins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - name: Install Lua 5.1 and Bun
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.1
+          mise install bun@latest
+      - name: Orca plugin tests
+        run: mise exec bun@latest -- bun test --cwd plugins/orca/orca-plugin
+      - name: Rex Lua plugin tests
+        run: lua5.1 plugins/orca/rex-plugin/tests/test_rex_orca.lua
+
   linux:
     name: Linux
     runs-on: ubuntu-24.04
