@@ -5,6 +5,7 @@
 ### Added
 
 - **rex-tui copy mode and prompt jumps (#86).** **Alt+v** selects and copies text in the active pane from the keyboard, by character or by row, into scrollback. **Alt+Shift+PageUp** and **Alt+Shift+PageDown** jump between shell prompts marked with OSC 133.
+
 - **rex-tui mouse divider resizing and tab menu (#85).** With mouse actions on, drag the border between two panes to resize them, and right-click a tab to rename, move, mute or close it, or close the others.
 
 - **Welcome to Rex** guides new users through appearance, integrations, migration and shortcuts before connecting. Reopen it from Commands. Existing settings skip the tour.
