@@ -13,6 +13,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 use serde_json::{Value, json};
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -196,17 +197,25 @@ impl InputPrompt {
             return;
         }
         let input = single_line(input);
+        if input.is_empty() {
+            return;
+        }
+        self.error = None;
         self.draft.insert_str(self.cursor, &input);
         // A combining character can join the grapheme on either side of the insertion.
         self.advance_to_boundary(self.cursor + input.len());
     }
 
     fn advance_to_boundary(&mut self, offset: usize) {
-        self.cursor = self
-            .draft
+        self.cursor = self.boundary(offset);
+    }
+
+    /// The first grapheme boundary at or after `offset`.
+    fn boundary(&self, offset: usize) -> usize {
+        self.draft
             .grapheme_indices(true)
             .find_map(|(index, _)| (index >= offset).then_some(index))
-            .unwrap_or(self.draft.len());
+            .unwrap_or(self.draft.len())
     }
 
     fn previous(&self) -> usize {
@@ -222,6 +231,82 @@ impl InputPrompt {
                 .graphemes(true)
                 .next()
                 .map_or(0, str::len)
+    }
+
+    /// The start of the grapheme holding `offset`, which must come before the cursor.
+    fn grapheme_start(&self, offset: usize) -> usize {
+        self.draft[..self.cursor]
+            .grapheme_indices(true)
+            .take_while(|(index, _)| *index <= offset)
+            .last()
+            .map_or(0, |(index, _)| index)
+    }
+
+    /// The start of the word under or before the cursor. Punctuation and emoji are not words.
+    fn previous_word(&self) -> usize {
+        self.draft
+            .unicode_word_indices()
+            .take_while(|(index, _)| *index < self.cursor)
+            .last()
+            .map_or(0, |(index, _)| self.grapheme_start(index))
+    }
+
+    /// The end of the word under or after the cursor.
+    fn next_word(&self) -> usize {
+        self.draft
+            .unicode_word_indices()
+            .map(|(index, word)| index + word.len())
+            .find(|end| *end > self.cursor)
+            .map_or(self.draft.len(), |end| self.boundary(end))
+    }
+
+    /// The start of the whitespace-delimited word before the cursor.
+    fn previous_blank_word(&self) -> usize {
+        let start = self.draft[..self.cursor]
+            .trim_end()
+            .trim_end_matches(|character: char| !character.is_whitespace())
+            .len();
+        self.grapheme_start(start)
+    }
+
+    fn remove(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        let start = range.start;
+        self.draft.drain(range);
+        // The text on either side of the gap can join into one grapheme.
+        self.advance_to_boundary(start);
+        self.error = None;
+    }
+
+    fn chord(&mut self, key: KeyEvent) {
+        const CONTROL: KeyModifiers = KeyModifiers::CONTROL;
+        const ALT: KeyModifiers = KeyModifiers::ALT;
+        match (key.modifiers, key.code) {
+            (CONTROL, KeyCode::Char('a')) => self.cursor = 0,
+            (CONTROL, KeyCode::Char('e')) => self.cursor = self.draft.len(),
+            (CONTROL, KeyCode::Char('b')) => self.cursor = self.previous(),
+            (CONTROL, KeyCode::Char('f')) => self.cursor = self.next(),
+            (ALT, KeyCode::Char('b')) | (CONTROL, KeyCode::Left) => {
+                self.advance_to_boundary(self.previous_word());
+            }
+            (ALT, KeyCode::Char('f')) | (CONTROL, KeyCode::Right) => {
+                self.advance_to_boundary(self.next_word());
+            }
+            // Some terminals send Ctrl+H for Backspace.
+            (CONTROL, KeyCode::Char('h')) => self.remove(self.previous()..self.cursor),
+            (CONTROL, KeyCode::Char('w')) => self.remove(self.previous_blank_word()..self.cursor),
+            (ALT, KeyCode::Backspace) => self.remove(self.previous_word()..self.cursor),
+            (ALT, KeyCode::Char('d')) => self.remove(self.cursor..self.next_word()),
+            (CONTROL, KeyCode::Char('k')) => self.remove(self.cursor..self.draft.len()),
+            (CONTROL, KeyCode::Char('u')) => {
+                self.draft.clear();
+                self.cursor = 0;
+                self.error = None;
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn key(&mut self, state: &Value, key: KeyEvent, visible: bool) -> Edit {
@@ -280,34 +365,19 @@ impl InputPrompt {
                 self.sent = true;
                 return Edit::Send(request);
             }
-            KeyCode::Char('u')
-                if key.modifiers == KeyModifiers::CONTROL
-                    && !matches!(self.purpose, Purpose::Compose { .. }) =>
-            {
-                self.draft.clear();
-                self.cursor = 0;
-                self.error = None;
-            }
             KeyCode::Char(character)
                 if key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
                     && !character.is_control() =>
             {
                 self.insert(character.encode_utf8(&mut [0; 4]));
             }
-            _ if !key.modifiers.is_empty() => {}
+            _ if !key.modifiers.is_empty() => self.chord(key),
             KeyCode::Left => self.cursor = self.previous(),
             KeyCode::Right => self.cursor = self.next(),
             KeyCode::Home => self.cursor = 0,
             KeyCode::End => self.cursor = self.draft.len(),
-            KeyCode::Backspace => {
-                let start = self.previous();
-                self.draft.drain(start..self.cursor);
-                self.advance_to_boundary(start);
-            }
-            KeyCode::Delete => {
-                self.draft.drain(self.cursor..self.next());
-                self.advance_to_boundary(self.cursor);
-            }
+            KeyCode::Backspace => self.remove(self.previous()..self.cursor),
+            KeyCode::Delete => self.remove(self.cursor..self.next()),
             _ => {}
         }
         Edit::Continue
