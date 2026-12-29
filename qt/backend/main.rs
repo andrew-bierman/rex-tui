@@ -1164,8 +1164,9 @@ impl Backend {
             }
         }
         let mut server_facts = Value::Null;
-        if let Some(slot) = self.hosts.active_slot() {
-            let index = self.hosts.index(&slot.id).unwrap();
+        if let Some(slot) = self.hosts.active_slot()
+            && let Some(index) = self.hosts.index(&slot.id)
+        {
             let endpoint = &self.settings.hosts[index].endpoint;
             self.server.observe(&slot.id, &slot.model, endpoint);
             if !self
@@ -1238,7 +1239,14 @@ impl Backend {
                 .flatten();
             if slot.model.connected {
                 for session in &slot.model.sessions {
-                    notification_sessions.push(json!({"key":serde_json::to_string(&(slot.id.as_str(),session.session_id.as_str(),Option::<String>::None,slot.model.connection_epoch)).unwrap(),
+                    let key = serde_json::to_string(&(
+                        slot.id.as_str(),
+                        session.session_id.as_str(),
+                        Option::<String>::None,
+                        slot.model.connection_epoch,
+                    ))
+                    .unwrap_or_default();
+                    notification_sessions.push(json!({"key": key,
                         "host":slot.id,"hostLabel":config.label,"epoch":slot.model.connection_epoch,"activityEpoch":slot.model.activity_epoch,
                         "session":session.session_id,"sessionLabel":session.label,"label":session.label,"window":null,
                         "seen":self.visible && slot.id==self.hosts.active && slot.model.selected.as_deref()==Some(session.session_id.as_str()),"muted":false}));
