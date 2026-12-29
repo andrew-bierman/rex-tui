@@ -392,6 +392,7 @@ impl Menu {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DividerAxis {
     /// A vertical border separating left and right panes (dragged horizontally).
@@ -400,6 +401,7 @@ pub(crate) enum DividerAxis {
     Horizontal,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DividerHit {
     pub axis: DividerAxis,
@@ -409,6 +411,7 @@ pub(crate) struct DividerHit {
     pub span_end: u16,
 }
 
+#[allow(dead_code)]
 pub(crate) fn divider_at(grids: &[Grid], at: Position) -> Option<DividerHit> {
     for (i, a) in grids.iter().enumerate() {
         for b in &grids[i + 1..] {
@@ -467,6 +470,7 @@ pub(crate) fn divider_at(grids: &[Grid], at: Position) -> Option<DividerHit> {
     None
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct DividerDrag {
     pub hit: DividerHit,
@@ -514,6 +518,7 @@ impl DividerDrag {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TabChoice {
     Rename,
@@ -542,6 +547,7 @@ impl TabChoice {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) struct TabMenu {
     pub window_id: String,
     pub label: String,
@@ -549,6 +555,7 @@ pub(crate) struct TabMenu {
     cursor: usize,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TabMenuAction {
     Keep,
