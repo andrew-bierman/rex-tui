@@ -9,8 +9,13 @@ pub(crate) fn request(state: &Value, action: Action) -> Result<Value, &'static s
     if state["hosts"]["pending"] == true {
         return Err("Wait for the workspace to open");
     }
-    // Rex keeps muted tabs in the local profile, so muting works without the host.
-    if action != Action::MuteTab && state["connected"] != true {
+    // Rex keeps muted tabs and the tab history in the client, so neither needs the active
+    // host. Going back is the way out of a host that has dropped.
+    let local = matches!(
+        action,
+        Action::MuteTab | Action::HistoryBack | Action::HistoryForward
+    );
+    if !local && state["connected"] != true {
         return Err("Connect to a host first");
     }
     let has_pane = state["pane"].is_string();
@@ -189,16 +194,29 @@ mod tests {
     }
 
     #[test]
-    fn every_verb_waits_for_navigation_and_all_but_mute_need_the_host() {
+    fn every_verb_waits_for_navigation_and_the_pane_verbs_need_the_host() {
         let mut state = state();
         state["connected"] = json!(false);
         for action in VERBS {
-            assert_eq!(
-                request(&state, action).is_ok(),
-                action == Action::MuteTab,
-                "{action:?}"
+            let local = matches!(
+                action,
+                Action::MuteTab | Action::HistoryBack | Action::HistoryForward
             );
+            assert_eq!(request(&state, action).is_ok(), local, "{action:?}");
+            if !local {
+                assert_eq!(
+                    request(&state, action),
+                    Err("Connect to a host first"),
+                    "{action:?}"
+                );
+            }
         }
+        // A dropped host still has to have somewhere to go back to.
+        state["hosts"]["back"] = json!(false);
+        assert_eq!(
+            request(&state, Action::HistoryBack),
+            Err("There is no earlier tab to go back to")
+        );
         state["connected"] = json!(true);
         state["hosts"]["pending"] = json!(true);
         for action in VERBS {
