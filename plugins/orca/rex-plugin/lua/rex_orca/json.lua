@@ -108,6 +108,8 @@ local function skip_ws(s, pos)
   return (next_pos or (pos - 1)) + 1
 end
 
+local MAX_DEPTH = 128
+
 local decode_value
 
 local function decode_string(s, pos)
@@ -128,10 +130,10 @@ local function decode_string(s, pos)
         i = i + 2
       elseif esc == "u" then
         local hex = s:sub(i + 2, i + 5)
-        local code = tonumber(hex, 16)
-        if not code or #hex < 4 then
+        if #hex ~= 4 or not hex:match("^[0-9a-fA-F]+$") then
           error("invalid unicode escape in JSON string", 0)
         end
+        local code = tonumber(hex, 16)
         if code < 128 then
           out[#out + 1] = string.char(code)
         elseif code < 2048 then
@@ -151,9 +153,13 @@ local function decode_string(s, pos)
         error("invalid JSON escape: \\" .. esc, 0)
       end
     else
-      local next_special = s:find('[\\"]', i)
+      local next_special = s:find('[%z\1-\31\\"]', i)
       if not next_special then
         error("unterminated JSON string", 0)
+      end
+      local special = s:sub(next_special, next_special)
+      if special ~= '"' and special ~= "\\" then
+        error("unescaped control character in JSON string at " .. tostring(next_special), 0)
       end
       out[#out + 1] = s:sub(i, next_special - 1)
       i = next_special
@@ -163,27 +169,69 @@ local function decode_string(s, pos)
 end
 
 local function decode_number(s, pos)
-  local num_str = s:match("^-?%d+%.?%d*[eE]?[+-]?%d*", pos)
-  if not num_str or num_str == "" then
+  local i = pos
+  if s:sub(i, i) == "-" then
+    i = i + 1
+  end
+  local first = s:sub(i, i)
+  if first == "0" then
+    i = i + 1
+    local after_zero = s:sub(i, i)
+    if after_zero >= "0" and after_zero <= "9" then
+      error("invalid JSON number (leading zero) at " .. tostring(pos), 0)
+    end
+  elseif first >= "1" and first <= "9" then
+    local _, int_end = s:find("^%d+", i)
+    i = int_end + 1
+  else
     error("invalid JSON number at " .. tostring(pos), 0)
   end
+
+  if s:sub(i, i) == "." then
+    local _, frac_end = s:find("^%d+", i + 1)
+    if not frac_end then
+      error("invalid JSON number (missing fraction digits) at " .. tostring(pos), 0)
+    end
+    i = frac_end + 1
+  end
+
+  local exp = s:sub(i, i)
+  if exp == "e" or exp == "E" then
+    i = i + 1
+    local sign = s:sub(i, i)
+    if sign == "+" or sign == "-" then
+      i = i + 1
+    end
+    local _, exp_end = s:find("^%d+", i)
+    if not exp_end then
+      error("invalid JSON number (missing exponent digits) at " .. tostring(pos), 0)
+    end
+    i = exp_end + 1
+  end
+
+  local num_str = s:sub(pos, i - 1)
   local num = tonumber(num_str)
   if not num then
     error("invalid JSON number: " .. num_str, 0)
   end
-  return num, pos + #num_str
+  return num, i
 end
 
-local function decode_array(s, pos)
+local function decode_array(s, pos, depth)
+  if depth > MAX_DEPTH then
+    error("JSON nesting exceeds maximum depth", 0)
+  end
   local arr = {}
   local i = skip_ws(s, pos + 1)
   if s:sub(i, i) == "]" then
     return arr, i + 1
   end
+  local idx = 0
   while true do
     local val
-    val, i = decode_value(s, i)
-    arr[#arr + 1] = val
+    val, i = decode_value(s, i, depth)
+    idx = idx + 1
+    arr[idx] = val
     i = skip_ws(s, i)
     local sep = s:sub(i, i)
     if sep == "]" then
@@ -196,7 +244,10 @@ local function decode_array(s, pos)
   end
 end
 
-local function decode_object(s, pos)
+local function decode_object(s, pos, depth)
+  if depth > MAX_DEPTH then
+    error("JSON nesting exceeds maximum depth", 0)
+  end
   local obj = {}
   local i = skip_ws(s, pos + 1)
   if s:sub(i, i) == "}" then
@@ -214,7 +265,7 @@ local function decode_object(s, pos)
     end
     i = skip_ws(s, i + 1)
     local val
-    val, i = decode_value(s, i)
+    val, i = decode_value(s, i, depth)
     obj[key] = val
     i = skip_ws(s, i)
     local sep = s:sub(i, i)
@@ -228,15 +279,15 @@ local function decode_object(s, pos)
   end
 end
 
-decode_value = function(s, pos)
+decode_value = function(s, pos, depth)
   local i = skip_ws(s, pos)
   local ch = s:sub(i, i)
   if ch == '"' then
     return decode_string(s, i)
   elseif ch == "{" then
-    return decode_object(s, i)
+    return decode_object(s, i, depth + 1)
   elseif ch == "[" then
-    return decode_array(s, i)
+    return decode_array(s, i, depth + 1)
   elseif ch == "t" and s:sub(i, i + 3) == "true" then
     return true, i + 4
   elseif ch == "f" and s:sub(i, i + 4) == "false" then
@@ -260,7 +311,7 @@ function M.decode(text)
       return decoded
     end
   end
-  local val, next_pos = decode_value(text, 1)
+  local val, next_pos = decode_value(text, 1, 0)
   local tail = skip_ws(text, next_pos)
   if tail <= #text then
     error("trailing characters after JSON at " .. tostring(tail), 0)

@@ -25,6 +25,24 @@ local function assert_true(val, msg)
   end
 end
 
+local function assert_error(fn, expected_pattern, msg)
+  local ok, err = pcall(fn)
+  if ok then
+    error((msg or "assert_error") .. ": expected error, got success", 2)
+  end
+  if expected_pattern and not tostring(err):find(expected_pattern, 1, true) then
+    error(
+      string.format(
+        "%s: expected error containing %q, got %q",
+        msg or "assert_error",
+        expected_pattern,
+        tostring(err)
+      ),
+      2
+    )
+  end
+end
+
 local function run_test(name, fn)
   local ok, err = pcall(fn)
   if ok then
@@ -56,6 +74,123 @@ run_test("json roundtrip handles objects, arrays, escapes, booleans, and numbers
   assert_eq(decoded.params.enter, true, "enter")
   assert_eq(decoded.params.tags[1], "a", "tags[1]")
   assert_eq(decoded.params.tags[3], 3, "tags[3]")
+end)
+
+run_test("json handles deeply nested arrays and objects with mixed types", function()
+  local payload = {
+    matrix = {
+      { 1, 2, { 3, 4 } },
+      { { label = "leaf", flags = { true, false } }, {} },
+    },
+    meta = {
+      nested = {
+        counts = { zero = 0, neg = -12.5, sci = 1.25e3 },
+        empty = {},
+      },
+      unicode = "A\195\169\226\152\131",
+    },
+  }
+  local encoded = json.encode(payload)
+  local decoded = json.decode(encoded)
+  assert_eq(decoded.matrix[1][1], 1, "matrix[1][1]")
+  assert_eq(decoded.matrix[1][3][2], 4, "matrix[1][3][2]")
+  assert_eq(decoded.matrix[2][1].label, "leaf", "nested object in array")
+  assert_eq(decoded.matrix[2][1].flags[1], true, "nested bool true")
+  assert_eq(decoded.matrix[2][1].flags[2], false, "nested bool false")
+  assert_eq(type(decoded.matrix[2][2]), "table", "empty nested array")
+  assert_eq(#decoded.matrix[2][2], 0, "empty nested array len")
+  assert_eq(decoded.meta.nested.counts.zero, 0, "zero")
+  assert_eq(decoded.meta.nested.counts.neg, -12.5, "negative float")
+  assert_eq(decoded.meta.nested.counts.sci, 1250, "scientific notation")
+  assert_eq(decoded.meta.unicode, "A\195\169\226\152\131", "utf8 preserved")
+
+  local parsed = json.decode(
+    ' { "a" : [ { "b" : [ [ 1, -0, 2.5e-1 ], {} ] }, [] ], "u" : "\\u0041\\u00e9\\u2603" } '
+  )
+  assert_eq(parsed.a[1].b[1][1], 1, "parsed nested int")
+  assert_eq(parsed.a[1].b[1][2], 0, "parsed -0")
+  assert_eq(parsed.a[1].b[1][3], 0.25, "parsed negative exponent")
+  assert_eq(type(parsed.a[1].b[2]), "table", "parsed empty object in nested array")
+  assert_eq(type(parsed.a[2]), "table", "parsed empty inner array")
+  assert_eq(parsed.u, "A\195\169\226\152\131", "unicode escapes decoded")
+end)
+
+run_test("json handles null encoding and decoding in scalars, objects, and arrays", function()
+  assert_eq(json.encode(nil), "null", "encode nil -> null")
+  assert_eq(json.decode("null"), nil, "decode top-level null")
+  assert_eq(json.decode("  null\n "), nil, "decode whitespace-padded null")
+
+  local obj = json.decode('{"id":null,"ok":true,"nested":{"missing":null,"present":"yes"}}')
+  assert_eq(obj.id, nil, "object null field")
+  assert_eq(obj.ok, true, "object non-null field")
+  assert_eq(obj.nested.missing, nil, "nested object null field")
+  assert_eq(obj.nested.present, "yes", "nested object present field")
+
+  local arr = json.decode('[1, null, 3, null, {"x": null, "y": [null, "tail"]}]')
+  assert_eq(arr[1], 1, "array index 1")
+  assert_eq(arr[2], nil, "array null preserves index 2")
+  assert_eq(arr[3], 3, "array index 3 not shifted by null")
+  assert_eq(arr[4], nil, "array null preserves index 4")
+  assert_eq(arr[5].x, nil, "object null inside array")
+  assert_eq(arr[5].y[1], nil, "leading null in nested array preserves index 1")
+  assert_eq(arr[5].y[2], "tail", "element after leading null stays at index 2")
+end)
+
+run_test("json rejects malformed inputs and invalid encode values", function()
+  assert_error(function() json.decode(nil) end, "expected string", "decode nil")
+  assert_error(function() json.decode(123) end, "expected string", "decode number")
+  assert_error(function() json.decode("") end, "unexpected character", "empty string")
+  assert_error(function() json.decode("   \t\n ") end, "unexpected character", "whitespace only")
+
+  local malformed_cases = {
+    { "123 456", "trailing characters", "trailing number" },
+    { '{"a":1} extra', "trailing characters", "trailing token after object" },
+    { "truefalse", "trailing characters", "glued literals" },
+    { "nullx", "trailing characters", "trailing char after null" },
+    { "tru", "unexpected character", "truncated true" },
+    { "fals", "unexpected character", "truncated false" },
+    { "nul", "unexpected character", "truncated null" },
+    { '"unterminated', "unterminated JSON string", "unterminated string" },
+    { '"dangling\\', "unterminated JSON string escape", "dangling backslash" },
+    { '"bad\\xescape"', "invalid JSON escape", "invalid escape" },
+    { '"\\u12"', "invalid unicode escape", "short unicode escape" },
+    { '"\\uZZZZ"', "invalid unicode escape", "non-hex unicode escape" },
+    { '"\\u-123"', "invalid unicode escape", "signed unicode escape" },
+    { '"raw\nnewline"', "unescaped control character", "raw newline in string" },
+    { "-", "invalid JSON number", "bare minus" },
+    { "01", "leading zero", "leading zero" },
+    { "-01", "leading zero", "negative leading zero" },
+    { "1.", "missing fraction digits", "trailing decimal point" },
+    { "1.e2", "missing fraction digits", "dot before exponent" },
+    { "1e", "missing exponent digits", "dangling exponent" },
+    { "1e+", "missing exponent digits", "dangling exponent sign" },
+    { ".5", "unexpected character", "leading dot" },
+    { "+1", "unexpected character", "leading plus" },
+    { "[1, 2", "expected ',' or ']'", "unclosed array" },
+    { "[1,]", "unexpected character", "trailing comma in array" },
+    { "[,1]", "unexpected character", "leading comma in array" },
+    { "[1 2]", "expected ',' or ']'", "missing comma in array" },
+    { '{"a": 1', "expected ',' or '}'", "unclosed object" },
+    { '{"a": 1,}', "expected string key", "trailing comma in object" },
+    { '{a: 1}', "expected string key", "unquoted object key" },
+    { '{"a" 1}', "expected ':'", "missing colon in object" },
+    { '{"a":}', "unexpected character", "missing value in object" },
+    { '{"a": 1 "b": 2}', "expected ',' or '}'", "missing comma in object" },
+    { string.rep("[", 130) .. string.rep("]", 130), "maximum depth", "excessive array nesting" },
+    { string.rep('{"a":', 130) .. "1" .. string.rep("}", 130), "maximum depth", "excessive object nesting" },
+  }
+
+  for _, case in ipairs(malformed_cases) do
+    assert_error(function() json.decode(case[1]) end, case[2], case[3])
+  end
+
+  local cyclic = {}
+  cyclic.self = cyclic
+  assert_error(function() json.encode(cyclic) end, "circular table", "encode circular table")
+  assert_error(function() json.encode(0 / 0) end, "non-finite number", "encode NaN")
+  assert_error(function() json.encode(math.huge) end, "non-finite number", "encode +inf")
+  assert_error(function() json.encode(-math.huge) end, "non-finite number", "encode -inf")
+  assert_error(function() json.encode(function() end) end, "unsupported JSON type", "encode function")
 end)
 
 run_test("resolve_socket_path honors explicit opts and falls back cleanly", function()
