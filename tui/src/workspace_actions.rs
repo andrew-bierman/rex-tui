@@ -95,7 +95,11 @@ fn swap(state: &Value, direction: &str) -> Result<Value, &'static str> {
     if state["zoomed"] == true {
         return Err("Restore the zoomed pane before swapping it");
     }
-    Ok(workspace(state, "pane.move", json!({"direction": direction})))
+    Ok(workspace(
+        state,
+        "pane.move",
+        json!({"direction": direction}),
+    ))
 }
 
 fn history(state: &Value, direction: i64) -> Value {
