@@ -21,6 +21,8 @@ pub(crate) enum CloseTarget {
     Session,
     Tab,
     FocusedPane,
+    OtherTabs,
+    OtherPanes,
 }
 
 pub(crate) struct CloseDialog {
@@ -61,6 +63,34 @@ impl CloseDialog {
                 "pane",
                 "Focus the pane you want to close",
             ),
+            // Rex asks nothing when there is nothing else to close, which would leave the
+            // dialog waiting, so these two are refused here.
+            CloseTarget::OtherTabs => {
+                if items(&state["windows"]).len() < 2 {
+                    return Err("There are no other tabs to close");
+                }
+                (
+                    "client.tab.close_others",
+                    None,
+                    "window",
+                    "Open the tab you want to keep",
+                )
+            }
+            CloseTarget::OtherPanes => {
+                // The panes a zoom hides are missing from the state.
+                if state["zoomed"] == true {
+                    return Err("Restore the zoomed pane before closing the others");
+                }
+                if items(&state["panes"]).len() < 2 {
+                    return Err("There are no other panes to close");
+                }
+                (
+                    "pane.close_others",
+                    None,
+                    "pane",
+                    "Focus the pane you want to keep",
+                )
+            }
         };
         let id = state[field].as_str().ok_or(missing)?;
         let title = label_source.map(|(kind, rows)| {
@@ -301,6 +331,91 @@ mod tests {
             assert_eq!(reply["pane"], "shell");
             assert_eq!(reply["args"]["id"], 6);
         }
+    }
+
+    #[test]
+    fn closing_the_others_asks_the_backend_question_and_keeps_the_captured_target() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        for (target, action, title) in [
+            (
+                CloseTarget::OtherTabs,
+                "client.tab.close_others",
+                "Close 2 other tabs?",
+            ),
+            (
+                CloseTarget::OtherPanes,
+                "pane.close_others",
+                "Close 1 other panes in Work?",
+            ),
+        ] {
+            let mut state = state();
+            state["windows"] = json!([{"id": "tab"}, {"id": "logs"}, {"id": "build"}]);
+            state["panes"] = json!([{"pane": "shell"}, {"pane": "tests"}]);
+            let (mut dialog, request) = CloseDialog::start(&state, target, 21).unwrap();
+            assert_eq!(
+                request,
+                json!({
+                    "op": "workspace", "action": action, "args": {}, "request_id": 21,
+                    "host": "local", "epoch": 7,
+                    "session": "session", "window": "tab", "pane": "shell"
+                })
+            );
+
+            let accept = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+            assert!(dialog.key(&state, accept, true).is_none());
+            state["workspace"] = question(&state, 6);
+            state["workspace"]["title"] = json!(title);
+            let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+            terminal
+                .draw(|frame| dialog.draw(frame, &state, Chrome::default()))
+                .unwrap();
+            let screen: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(screen.contains(title));
+            let reply = dialog.key(&state, accept, true).unwrap();
+            assert_eq!(reply["action"], "confirm.accept");
+            assert_eq!(reply["args"]["id"], 6);
+        }
+    }
+
+    #[test]
+    fn closing_the_others_is_refused_when_there_is_nothing_else_to_close() {
+        let refusal = |state: &Value, target| CloseDialog::start(state, target, 21).err();
+        let mut state = state();
+        assert_eq!(
+            refusal(&state, CloseTarget::OtherTabs),
+            Some("There are no other tabs to close")
+        );
+        assert_eq!(
+            refusal(&state, CloseTarget::OtherPanes),
+            Some("There are no other panes to close")
+        );
+        state["windows"] = json!([{"id": "tab"}]);
+        state["panes"] = json!([{"pane": "shell"}]);
+        assert!(refusal(&state, CloseTarget::OtherTabs).is_some());
+        assert!(refusal(&state, CloseTarget::OtherPanes).is_some());
+
+        state["windows"] = json!([{"id": "tab"}, {"id": "logs"}]);
+        state["panes"] = json!([{"pane": "shell"}, {"pane": "tests"}]);
+        assert_eq!(refusal(&state, CloseTarget::OtherTabs), None);
+        assert_eq!(refusal(&state, CloseTarget::OtherPanes), None);
+        state["zoomed"] = json!(true);
+        assert_eq!(refusal(&state, CloseTarget::OtherTabs), None);
+        assert_eq!(
+            refusal(&state, CloseTarget::OtherPanes),
+            Some("Restore the zoomed pane before closing the others")
+        );
+        state["zoomed"] = json!(false);
+        state["window"] = Value::Null;
+        state["pane"] = Value::Null;
+        assert!(refusal(&state, CloseTarget::OtherTabs).is_some());
+        assert!(refusal(&state, CloseTarget::OtherPanes).is_some());
     }
 
     #[test]
