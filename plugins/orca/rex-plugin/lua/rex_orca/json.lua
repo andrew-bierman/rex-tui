@@ -21,19 +21,27 @@ local function encode_string(s)
   end) .. '"'
 end
 
-local function is_array(tbl)
+-- Largest gapped array written out with "null" holes.
+local MAX_SPARSE_LENGTH = 10000
+
+-- Returns the length of a table whose keys are all positive integers, or nil.
+-- Gaps are allowed because decoding "[1,null,3]" leaves index 2 empty.
+local function array_length(tbl)
   local count = 0
   local max_idx = 0
   for k, _ in pairs(tbl) do
     if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
-      return false
+      return nil
     end
     count = count + 1
     if k > max_idx then
       max_idx = k
     end
   end
-  return count == max_idx
+  if count ~= max_idx and max_idx > MAX_SPARSE_LENGTH then
+    error("cannot encode sparse array to JSON", 0)
+  end
+  return max_idx
 end
 
 local function encode_value(val, seen)
@@ -55,9 +63,10 @@ local function encode_value(val, seen)
     end
     seen[val] = true
     local out
-    if is_array(val) then
+    local length = array_length(val)
+    if length then
       local parts = {}
-      for i = 1, #val do
+      for i = 1, length do
         parts[i] = encode_value(val[i], seen)
       end
       out = "[" .. table.concat(parts, ",") .. "]"
@@ -134,6 +143,16 @@ local function decode_string(s, pos)
           error("invalid unicode escape in JSON string", 0)
         end
         local code = tonumber(hex, 16)
+        local width = 6
+        if code >= 0xD800 and code <= 0xDFFF then
+          -- Characters above U+FFFF arrive as a high and low surrogate pair.
+          local low = s:sub(i + 6, i + 11):match("^\\u([dD][c-fC-F]%x%x)$")
+          if code >= 0xDC00 or not low then
+            error("unpaired surrogate in JSON string", 0)
+          end
+          code = 0x10000 + (code - 0xD800) * 0x400 + (tonumber(low, 16) - 0xDC00)
+          width = 12
+        end
         if code < 128 then
           out[#out + 1] = string.char(code)
         elseif code < 2048 then
@@ -141,14 +160,21 @@ local function decode_string(s, pos)
             192 + math.floor(code / 64),
             128 + (code % 64)
           )
-        else
+        elseif code < 65536 then
           out[#out + 1] = string.char(
             224 + math.floor(code / 4096),
             128 + (math.floor(code / 64) % 64),
             128 + (code % 64)
           )
+        else
+          out[#out + 1] = string.char(
+            240 + math.floor(code / 262144),
+            128 + (math.floor(code / 4096) % 64),
+            128 + (math.floor(code / 64) % 64),
+            128 + (code % 64)
+          )
         end
-        i = i + 6
+        i = i + width
       else
         error("invalid JSON escape: \\" .. esc, 0)
       end

@@ -136,6 +136,15 @@ run_test("json handles null encoding and decoding in scalars, objects, and array
   assert_eq(arr[5].y[2], "tail", "element after leading null stays at index 2")
 end)
 
+run_test("json re-encodes null holes and decodes surrogate pairs", function()
+  assert_eq(json.encode(json.decode('[1,null,3]')), '[1,null,3]', "middle hole round trip")
+  assert_eq(json.encode(json.decode('[null,"tail"]')), '[null,"tail"]', "leading hole round trip")
+  assert_error(function() json.encode({ [1000000] = true }) end, "sparse array", "huge gap")
+  assert_eq(json.decode('"\\ud83d\\ude00"'), "\240\159\152\128", "surrogate pair to UTF-8")
+  assert_error(function() json.decode('"\\ud83d"') end, "unpaired surrogate", "lone high")
+  assert_error(function() json.decode('"\\ude00"') end, "unpaired surrogate", "lone low")
+end)
+
 run_test("json rejects malformed inputs and invalid encode values", function()
   assert_error(function() json.decode(nil) end, "expected string", "decode nil")
   assert_error(function() json.decode(123) end, "expected string", "decode number")
