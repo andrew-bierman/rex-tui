@@ -211,6 +211,12 @@ impl Selection {
         requests
     }
 
+    /// Mouse and keyboard selections share one counter, so a frame cannot answer the other.
+    pub fn next_revision(&mut self) -> u64 {
+        self.revision += 1;
+        self.revision
+    }
+
     pub fn highlights(&self, state: &Value, pane: &Value) -> bool {
         self.gesture.as_ref().is_some_and(|gesture| {
             pane["pane"] == gesture.grid.pane

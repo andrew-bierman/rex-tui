@@ -66,7 +66,7 @@ visibility and shutdown are application-scoped housekeeping:
 | `claim` | complete target |
 | `scroll` | visible target plus signed `lines` |
 | `search`, `search_step`, `prompt_step` | visible target plus `text` or `older` |
-| `selection` | visible target, restore `generation`, request `revision`, phase and pixel/cell geometry |
+| `selection` | visible target, restore `generation`, request `revision`, phase and pixel/cell geometry; phases `mark` and `extend` (with boolean `lines`) select by cell for keyboard copy mode |
 | `mouse`, `wheel` | focused target plus the core pointer `payload` |
 | `visibility` | application window `visible` |
 | `keymap_reload` | current host/epoch |
