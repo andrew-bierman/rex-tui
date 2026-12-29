@@ -10,6 +10,7 @@ mod selection;
 mod settings;
 mod style;
 mod ui;
+mod workspace_actions;
 
 use anyhow::{Context, Result, bail};
 use close::{CloseDialog, CloseTarget};
@@ -1039,13 +1040,19 @@ fn run(
                         }
                     }
                     Some(
-                        action @ (Action::CloseSession | Action::CloseTab | Action::ClosePane),
+                        action @ (Action::CloseSession
+                        | Action::CloseTab
+                        | Action::ClosePane
+                        | Action::CloseOtherTabs
+                        | Action::CloseOtherPanes),
                     ) => {
                         if key.kind == KeyEventKind::Press {
                             request_id = request_id.wrapping_add(1);
                             let kind = match action {
                                 Action::CloseSession => CloseTarget::Session,
                                 Action::CloseTab => CloseTarget::Tab,
+                                Action::CloseOtherTabs => CloseTarget::OtherTabs,
+                                Action::CloseOtherPanes => CloseTarget::OtherPanes,
                                 _ => CloseTarget::FocusedPane,
                             };
                             match CloseDialog::start(&state, kind, request_id) {
@@ -1081,6 +1088,34 @@ fn run(
                         {
                             pending_focus =
                                 focus_pane(&state, &mut screen, backend, &mut request_id, target)?;
+                            screen.dirty = true;
+                        }
+                    }
+                    Some(
+                        action @ (Action::ZoomPane
+                        | Action::BalancePanes
+                        | Action::SwapPaneLeft
+                        | Action::SwapPaneRight
+                        | Action::SwapPaneUp
+                        | Action::SwapPaneDown
+                        | Action::MuteTab
+                        | Action::HistoryBack
+                        | Action::HistoryForward),
+                    ) => {
+                        if key.kind == KeyEventKind::Press {
+                            let at_edge =
+                                workspace_actions::swap_neighbor(action).is_some_and(|side| {
+                                    screen.directional_pane(&state, side).is_none()
+                                });
+                            problem = match workspace_actions::request(&state, action) {
+                                Ok(_) if at_edge => "No pane in that direction".into(),
+                                Ok(request) => {
+                                    backend.send(request)?;
+                                    let shortcut = screen.settings.shortcut(action);
+                                    workspace_actions::notice(&state, action, shortcut)
+                                }
+                                Err(message) => message.into(),
+                            };
                             screen.dirty = true;
                         }
                     }
@@ -1574,7 +1609,14 @@ mod tests {
             ] {
                 assert_eq!(runs_as_command(action, sidebar), sidebar, "{action:?}");
             }
-            for action in [Action::NewTab, Action::ToggleFocus, Action::Quit] {
+            for action in [
+                Action::NewTab,
+                Action::ToggleFocus,
+                Action::Quit,
+                Action::ZoomPane,
+                Action::CloseOtherTabs,
+                Action::HistoryBack,
+            ] {
                 assert!(runs_as_command(action, sidebar), "{action:?}");
             }
         }
