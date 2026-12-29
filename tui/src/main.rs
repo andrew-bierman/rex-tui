@@ -10,6 +10,7 @@ mod selection;
 mod settings;
 mod style;
 mod ui;
+mod workspace_actions;
 
 use anyhow::{Context, Result, bail};
 use close::{CloseDialog, CloseTarget};
@@ -1090,6 +1091,34 @@ fn run(
                             screen.dirty = true;
                         }
                     }
+                    Some(
+                        action @ (Action::ZoomPane
+                        | Action::BalancePanes
+                        | Action::SwapPaneLeft
+                        | Action::SwapPaneRight
+                        | Action::SwapPaneUp
+                        | Action::SwapPaneDown
+                        | Action::MuteTab
+                        | Action::HistoryBack
+                        | Action::HistoryForward),
+                    ) => {
+                        if key.kind == KeyEventKind::Press {
+                            let at_edge =
+                                workspace_actions::swap_neighbor(action).is_some_and(|side| {
+                                    screen.directional_pane(&state, side).is_none()
+                                });
+                            problem = match workspace_actions::request(&state, action) {
+                                Ok(_) if at_edge => "No pane in that direction".into(),
+                                Ok(request) => {
+                                    backend.send(request)?;
+                                    let shortcut = screen.settings.shortcut(action);
+                                    workspace_actions::notice(&state, action, shortcut)
+                                }
+                                Err(message) => message.into(),
+                            };
+                            screen.dirty = true;
+                        }
+                    }
                     Some(action @ (Action::MoveTabLeft | Action::MoveTabRight)) => {
                         if key.kind == KeyEventKind::Press
                             && let Some(request) = move_active_tab(&state, action)
@@ -1580,7 +1609,14 @@ mod tests {
             ] {
                 assert_eq!(runs_as_command(action, sidebar), sidebar, "{action:?}");
             }
-            for action in [Action::NewTab, Action::ToggleFocus, Action::Quit] {
+            for action in [
+                Action::NewTab,
+                Action::ToggleFocus,
+                Action::Quit,
+                Action::ZoomPane,
+                Action::CloseOtherTabs,
+                Action::HistoryBack,
+            ] {
                 assert!(runs_as_command(action, sidebar), "{action:?}");
             }
         }
