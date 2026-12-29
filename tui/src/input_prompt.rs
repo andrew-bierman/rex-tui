@@ -559,6 +559,66 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    fn ctrl(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::CONTROL)
+    }
+
+    fn alt(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::ALT)
+    }
+
+    fn chords() -> [KeyEvent; 14] {
+        [
+            ctrl(KeyCode::Char('a')),
+            ctrl(KeyCode::Char('e')),
+            ctrl(KeyCode::Char('b')),
+            ctrl(KeyCode::Char('f')),
+            ctrl(KeyCode::Char('h')),
+            ctrl(KeyCode::Char('k')),
+            ctrl(KeyCode::Char('u')),
+            ctrl(KeyCode::Char('w')),
+            ctrl(KeyCode::Left),
+            ctrl(KeyCode::Right),
+            alt(KeyCode::Char('b')),
+            alt(KeyCode::Char('d')),
+            alt(KeyCode::Char('f')),
+            alt(KeyCode::Backspace),
+        ]
+    }
+
+    /// One prompt of each purpose.
+    fn prompts(state: &Value) -> [InputPrompt; 3] {
+        [
+            InputPrompt::rename(state, RenameTarget::Session, 17).unwrap(),
+            InputPrompt::find(state).unwrap(),
+            InputPrompt::compose(state).unwrap(),
+        ]
+    }
+
+    /// Replace the draft, with `|` marking the cursor.
+    fn place(prompt: &mut InputPrompt, marked: &str) {
+        let (before, after) = marked.split_once('|').unwrap();
+        prompt.draft = format!("{before}{after}");
+        prompt.cursor = before.len();
+    }
+
+    fn marked(prompt: &InputPrompt) -> String {
+        let (before, after) = prompt.draft.split_at(prompt.cursor);
+        format!("{before}|{after}")
+    }
+
+    #[track_caller]
+    fn check_edits(cases: &[(KeyEvent, &str, &str)]) {
+        let state = state();
+        for (key, before, after) in cases {
+            for mut prompt in prompts(&state) {
+                place(&mut prompt, before);
+                assert!(matches!(prompt.key(&state, *key, true), Edit::Continue));
+                assert_eq!(marked(&prompt), *after, "{key:?} on {before:?}");
+            }
+        }
+    }
+
     #[test]
     fn find_submits_literal_queries_steps_and_clears_the_captured_pane() {
         let original = state();
@@ -817,5 +877,218 @@ mod tests {
         assert!(prompt.error.is_none());
         prompt.reject(26, "Pane no longer exists");
         assert_eq!(prompt.error.as_deref(), Some("Pane no longer exists"));
+    }
+
+    #[test]
+    fn control_chords_move_by_line_and_grapheme() {
+        check_edits(&[
+            (ctrl(KeyCode::Char('a')), "one two|", "|one two"),
+            (ctrl(KeyCode::Char('e')), "|one two", "one two|"),
+            (ctrl(KeyCode::Char('b')), "a🧑‍🚀|b", "a|🧑‍🚀b"),
+            (ctrl(KeyCode::Char('f')), "a|e\u{301}b", "ae\u{301}|b"),
+            (ctrl(KeyCode::Char('b')), "|a", "|a"),
+            (ctrl(KeyCode::Char('f')), "a|", "a|"),
+        ]);
+    }
+
+    #[test]
+    fn word_movement_stops_at_words_and_keeps_graphemes_whole() {
+        let state = state();
+        let text = "one  two-three e\u{301}te\u{301} 🧑‍🚀 界面";
+        for (left, right) in [
+            (ctrl(KeyCode::Left), ctrl(KeyCode::Right)),
+            (alt(KeyCode::Char('b')), alt(KeyCode::Char('f'))),
+        ] {
+            let mut prompt = InputPrompt::compose(&state).unwrap();
+            prompt.insert(text);
+            for expected in [
+                "one  two-three e\u{301}te\u{301} 🧑‍🚀 界|面",
+                "one  two-three e\u{301}te\u{301} 🧑‍🚀 |界面",
+                "one  two-three |e\u{301}te\u{301} 🧑‍🚀 界面",
+                "one  two-|three e\u{301}te\u{301} 🧑‍🚀 界面",
+                "one  |two-three e\u{301}te\u{301} 🧑‍🚀 界面",
+                "|one  two-three e\u{301}te\u{301} 🧑‍🚀 界面",
+                "|one  two-three e\u{301}te\u{301} 🧑‍🚀 界面",
+            ] {
+                prompt.key(&state, left, true);
+                assert_eq!(marked(&prompt), expected);
+            }
+            for expected in [
+                "one|  two-three e\u{301}te\u{301} 🧑‍🚀 界面",
+                "one  two|-three e\u{301}te\u{301} 🧑‍🚀 界面",
+                "one  two-three| e\u{301}te\u{301} 🧑‍🚀 界面",
+                "one  two-three e\u{301}te\u{301}| 🧑‍🚀 界面",
+                "one  two-three e\u{301}te\u{301} 🧑‍🚀 界|面",
+                "one  two-three e\u{301}te\u{301} 🧑‍🚀 界面|",
+                "one  two-three e\u{301}te\u{301} 🧑‍🚀 界面|",
+            ] {
+                prompt.key(&state, right, true);
+                assert_eq!(marked(&prompt), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn word_deletion_respects_whitespace_words_and_graphemes() {
+        let blank_word = ctrl(KeyCode::Char('w'));
+        let previous_word = alt(KeyCode::Backspace);
+        let next_word = alt(KeyCode::Char('d'));
+        check_edits(&[
+            (blank_word, "git  push   |", "git  |"),
+            (blank_word, "cat src/main.rs|x", "cat |x"),
+            (blank_word, "  |x", "|x"),
+            (blank_word, "|x", "|x"),
+            (blank_word, "hi 🧑‍🚀🧑‍🚀|", "hi |"),
+            (blank_word, "界 cafe\u{301}|", "界 |"),
+            (blank_word, "one 界面|", "one |"),
+            (previous_word, "cat src/main|", "cat src/|"),
+            (previous_word, "one  two   |", "one  |"),
+            (previous_word, "one tw|o", "one |o"),
+            (previous_word, "one cafe\u{301}|", "one |"),
+            (previous_word, "界面|", "界|"),
+            // Emoji are not words, so the word before them goes too.
+            (previous_word, "one two 🧑‍🚀|", "one |"),
+            (next_word, "|one  two", "|  two"),
+            (next_word, "one|  two three", "one| three"),
+            (next_word, "o|ne two", "o| two"),
+            (next_word, "|e\u{301}te\u{301} x", "| x"),
+            (next_word, "one |🧑‍🚀 two!", "one |!"),
+            (next_word, "|界面", "|面"),
+            (next_word, "one| !", "one|"),
+        ]);
+    }
+
+    #[test]
+    fn word_edits_never_split_or_enter_a_cluster() {
+        check_edits(&[
+            // The Arabic number sign joins the next character into one grapheme, not one word.
+            (ctrl(KeyCode::Left), "\u{600}界|", "|\u{600}界"),
+            (alt(KeyCode::Backspace), "\u{600}界|", "|"),
+            // A mark on a space belongs to that space.
+            (ctrl(KeyCode::Char('w')), "a \u{301}b|", "a|"),
+            // Removing the word between two regional indicators leaves one flag.
+            (
+                alt(KeyCode::Backspace),
+                "\u{1f1fa}x|\u{1f1f8}",
+                "\u{1f1fa}\u{1f1f8}|",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn line_deletion_works_in_every_prompt() {
+        check_edits(&[
+            (ctrl(KeyCode::Char('k')), "echo |one two", "echo |"),
+            (ctrl(KeyCode::Char('k')), "echo|", "echo|"),
+            (ctrl(KeyCode::Char('u')), "echo |one two", "|"),
+            (ctrl(KeyCode::Char('u')), "|", "|"),
+            (ctrl(KeyCode::Char('h')), "hi🧑‍🚀|!", "hi|!"),
+            (ctrl(KeyCode::Char('h')), "|hi", "|hi"),
+        ]);
+    }
+
+    #[test]
+    fn edits_clear_the_error_and_movement_keeps_it() {
+        let state = state();
+        for (key, clears) in [
+            (ctrl(KeyCode::Char('a')), false),
+            (ctrl(KeyCode::Left), false),
+            (alt(KeyCode::Char('f')), false),
+            (ctrl(KeyCode::Char('h')), true),
+            (ctrl(KeyCode::Char('k')), true),
+            (ctrl(KeyCode::Char('u')), true),
+            (ctrl(KeyCode::Char('w')), true),
+            (alt(KeyCode::Backspace), true),
+            (alt(KeyCode::Char('d')), true),
+            (press(KeyCode::Backspace), true),
+            (press(KeyCode::Delete), true),
+            (press(KeyCode::Char('x')), true),
+        ] {
+            let mut prompt = InputPrompt::rename(&state, RenameTarget::Session, 17).unwrap();
+            place(&mut prompt, "one |two");
+            prompt.error = Some("Enter a session name".into());
+            prompt.key(&state, key, true);
+            assert_eq!(prompt.error.is_none(), clears, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn chords_do_nothing_once_a_prompt_is_stale_or_sent() {
+        let state = state();
+        for key in chords() {
+            for mut prompt in prompts(&state) {
+                place(&mut prompt, "one |two");
+                prompt.observe(&Value::Null);
+                assert!(matches!(prompt.key(&state, key, true), Edit::Continue));
+                assert_eq!(marked(&prompt), "one |two", "{key:?}");
+            }
+            let mut prompt = InputPrompt::rename(&state, RenameTarget::Session, 17).unwrap();
+            place(&mut prompt, "one |two");
+            assert!(matches!(
+                prompt.key(&state, press(KeyCode::Enter), true),
+                Edit::Send(_)
+            ));
+            assert!(matches!(prompt.key(&state, key, true), Edit::Continue));
+            assert_eq!(marked(&prompt), "one |two", "{key:?}");
+        }
+    }
+
+    #[test]
+    fn chords_repeat_but_ignore_release() {
+        let state = state();
+        for mut key in chords() {
+            key.kind = KeyEventKind::Release;
+            for mut prompt in prompts(&state) {
+                place(&mut prompt, "one |two");
+                assert!(matches!(prompt.key(&state, key, true), Edit::Continue));
+                assert_eq!(marked(&prompt), "one |two", "{key:?}");
+            }
+        }
+        let mut repeat = ctrl(KeyCode::Char('w'));
+        repeat.kind = KeyEventKind::Repeat;
+        check_edits(&[(repeat, "one two|", "one |")]);
+    }
+
+    #[test]
+    fn unknown_modified_keys_are_swallowed() {
+        let both = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        for key in [
+            ctrl(KeyCode::Char('q')),
+            alt(KeyCode::Char('q')),
+            KeyEvent::new(KeyCode::Char('b'), both),
+            KeyEvent::new(KeyCode::Char('w'), both),
+            ctrl(KeyCode::Enter),
+            alt(KeyCode::Enter),
+            ctrl(KeyCode::Up),
+            ctrl(KeyCode::Esc),
+        ] {
+            check_edits(&[(key, "one |two", "one |two")]);
+        }
+    }
+
+    #[test]
+    fn chords_edit_a_submitted_find_without_stepping_or_submitting() {
+        let state = state();
+        let mut prompt = InputPrompt::find(&state).unwrap();
+        prompt.insert("status ready");
+        assert!(matches!(
+            prompt.key(&state, press(KeyCode::Enter), true),
+            Edit::Send(_)
+        ));
+        for key in [ctrl(KeyCode::Char('a')), alt(KeyCode::Char('f'))] {
+            assert!(matches!(prompt.key(&state, key, true), Edit::Continue));
+            assert!(prompt.showing_matches());
+        }
+        assert!(matches!(
+            prompt.key(&state, ctrl(KeyCode::Char('k')), true),
+            Edit::Continue
+        ));
+        assert_eq!(marked(&prompt), "status|");
+        assert!(!prompt.showing_matches());
+        let Edit::Send(request) = prompt.key(&state, press(KeyCode::Enter), true) else {
+            panic!("Find should submit the edited query");
+        };
+        assert_eq!(request["op"], "search");
+        assert_eq!(request["text"], "status");
     }
 }
