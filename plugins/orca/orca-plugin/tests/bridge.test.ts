@@ -100,7 +100,50 @@ function makeMockOrca() {
         handler(payload);
       }
     },
+    listenerCount(): number {
+      let total = 0;
+      for (const set of handlers.values()) {
+        total += set.size;
+      }
+      return total;
+    },
   };
+}
+
+async function sendRawAndCollect(
+  socketPath: string,
+  raw: string
+): Promise<{ lines: Array<Record<string, unknown>>; closed: boolean }> {
+  return new Promise((resolve, reject) => {
+    const client = net.createConnection(socketPath);
+    const lines: Array<Record<string, unknown>> = [];
+    let buffer = "";
+    client.setEncoding("utf8");
+    client.on("connect", () => {
+      client.write(raw);
+    });
+    client.on("data", (chunk: string) => {
+      buffer += chunk;
+      let idx = buffer.indexOf("\n");
+      while (idx !== -1) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (line) {
+          lines.push(JSON.parse(line) as Record<string, unknown>);
+        }
+        idx = buffer.indexOf("\n");
+      }
+    });
+    client.on("close", () => resolve({ lines, closed: true }));
+    client.on("error", (err: NodeJS.ErrnoException) => {
+      // The server may reset the connection after rejecting an oversized line.
+      if (err.code === "EPIPE" || err.code === "ECONNRESET") {
+        resolve({ lines, closed: true });
+        return;
+      }
+      reject(err);
+    });
+  });
 }
 
 function makeTestSocketDir(): string {
@@ -306,6 +349,173 @@ describe("createBridge", () => {
     } finally {
       await bridge.stop();
     }
+  });
+
+  test("rejects non-object and missing-method requests with invalid_request", async () => {
+    const dir = makeTestSocketDir();
+    cleanupDirs.push(dir);
+    const socketPath = path.join(dir, "bridge.sock");
+    const mock = makeMockOrca();
+    const bridge = createBridge(mock.orca, { socketPath });
+    await bridge.start();
+
+    const invalid = {
+      code: "invalid_request",
+      message: "Request must be an object with a string method",
+      retryable: false,
+    };
+
+    try {
+      for (const raw of ["[1,2,3]", '"ping"', "42", "true", "null"]) {
+        expect(await sendRpc(socketPath, raw)).toEqual({ id: null, error: invalid });
+      }
+
+      expect(await sendRpc(socketPath, { id: 7 })).toEqual({ id: 7, error: invalid });
+      expect(await sendRpc(socketPath, { id: "m8", method: 5 })).toEqual({
+        id: "m8",
+        error: invalid,
+      });
+      expect(await sendRpc(socketPath, { method: null })).toEqual({ id: null, error: invalid });
+
+      // Invalid lines must not poison the connection: a valid request on the same
+      // socket after an invalid one still gets served.
+      const { lines } = await new Promise<{ lines: Array<Record<string, unknown>> }>(
+        (resolve, reject) => {
+          const client = net.createConnection(socketPath);
+          const got: Array<Record<string, unknown>> = [];
+          let buffer = "";
+          client.setEncoding("utf8");
+          client.on("connect", () => {
+            client.write(`[]\n${JSON.stringify({ id: 11, method: "ping" })}\n`);
+          });
+          client.on("data", (chunk: string) => {
+            buffer += chunk;
+            let idx = buffer.indexOf("\n");
+            while (idx !== -1) {
+              got.push(JSON.parse(buffer.slice(0, idx)) as Record<string, unknown>);
+              buffer = buffer.slice(idx + 1);
+              idx = buffer.indexOf("\n");
+            }
+            if (got.length >= 2) {
+              client.end();
+              resolve({ lines: got });
+            }
+          });
+          client.on("error", reject);
+        }
+      );
+      expect(lines[0]).toEqual({ id: null, error: invalid });
+      expect(lines[1].id).toBe(11);
+      expect((lines[1].result as { ok: boolean }).ok).toBe(true);
+      expect(mock.calls.filter((c) => c.method !== "events.subscribe")).toEqual([]);
+    } finally {
+      await bridge.stop();
+    }
+  });
+
+  test("rejects NDJSON lines over 1 MiB with too_large and closes the connection", async () => {
+    const dir = makeTestSocketDir();
+    cleanupDirs.push(dir);
+    const socketPath = path.join(dir, "bridge.sock");
+    const mock = makeMockOrca();
+    const bridge = createBridge(mock.orca, { socketPath });
+    await bridge.start();
+
+    try {
+      const oversized = JSON.stringify({
+        id: "big",
+        method: "terminal.sendText",
+        params: { terminalId: "term-1", text: "x".repeat(1024 * 1024 + 16) },
+      });
+      const { lines, closed } = await sendRawAndCollect(socketPath, `${oversized}\n`);
+      expect(closed).toBe(true);
+      expect(lines).toEqual([
+        {
+          id: null,
+          error: { code: "too_large", message: "NDJSON line exceeds 1 MiB limit", retryable: false },
+        },
+      ]);
+      expect(mock.calls.some((c) => c.method === "terminal.sendText")).toBe(false);
+
+      // Also reject oversized input split across multiple chunks with no trailing newline.
+      const chunked = await new Promise<{ lines: Array<Record<string, unknown>>; closed: boolean }>(
+        (resolve, reject) => {
+          const client = net.createConnection(socketPath);
+          const got: Array<Record<string, unknown>> = [];
+          let buf = "";
+          client.setEncoding("utf8");
+          client.on("connect", () => {
+            client.write("a".repeat(600 * 1024));
+            setTimeout(() => {
+              if (!client.destroyed) {
+                client.write("b".repeat(600 * 1024));
+              }
+            }, 10);
+          });
+          client.on("data", (chunk: string) => {
+            buf += chunk;
+            let idx = buf.indexOf("\n");
+            while (idx !== -1) {
+              const line = buf.slice(0, idx).trim();
+              buf = buf.slice(idx + 1);
+              if (line) {
+                got.push(JSON.parse(line) as Record<string, unknown>);
+              }
+              idx = buf.indexOf("\n");
+            }
+          });
+          client.on("close", () => resolve({ lines: got, closed: true }));
+          client.on("error", (err: NodeJS.ErrnoException) => {
+            if (err.code === "EPIPE" || err.code === "ECONNRESET") {
+              resolve({ lines: got, closed: true });
+              return;
+            }
+            reject(err);
+          });
+        }
+      );
+      expect(chunked.closed).toBe(true);
+      expect(chunked.lines).toEqual([
+        {
+          id: null,
+          error: { code: "too_large", message: "NDJSON line exceeds 1 MiB limit", retryable: false },
+        },
+      ]);
+
+      // The bridge keeps serving other clients after rejecting oversized lines.
+      const ping = await sendRpc(socketPath, { id: "after", method: "ping" });
+      expect((ping.result as { ok: boolean }).ok).toBe(true);
+    } finally {
+      await bridge.stop();
+    }
+  });
+
+  test("start() failure disposes host event listeners and allows a clean retry", async () => {
+    const dir = makeTestSocketDir();
+    cleanupDirs.push(dir);
+    const socketPath = path.join(dir, "bridge.sock");
+    // A directory at the socket path cannot be unlinked or bound, so listen() fails.
+    fs.mkdirSync(socketPath);
+    const mock = makeMockOrca();
+    const bridge = createBridge(mock.orca, { socketPath });
+
+    await expect(bridge.start()).rejects.toBeDefined();
+    expect(mock.listenerCount()).toBe(0);
+
+    // stop() after a failed start is a no-op rather than a crash.
+    await bridge.stop();
+    expect(mock.listenerCount()).toBe(0);
+
+    fs.rmdirSync(socketPath);
+    await bridge.start();
+    try {
+      expect(mock.listenerCount()).toBe(4);
+      const ping = await sendRpc(socketPath, { id: "retry", method: "ping" });
+      expect((ping.result as { ok: boolean }).ok).toBe(true);
+    } finally {
+      await bridge.stop();
+    }
+    expect(mock.listenerCount()).toBe(0);
   });
 
   test("streams subscribed host events to connected clients and records recentEvents", async () => {

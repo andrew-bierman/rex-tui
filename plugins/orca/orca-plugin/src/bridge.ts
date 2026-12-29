@@ -212,6 +212,16 @@ export function createBridge(orca: OrcaWorkerApi, options: BridgeOptions = {}): 
     }
   }
 
+  function disposeHostSubscriptions(): void {
+    for (const d of disposables.splice(0, disposables.length)) {
+      try {
+        d.dispose();
+      } catch {
+        // Ignore disposal errors during cleanup.
+      }
+    }
+  }
+
   async function handleRequest(req: RpcRequest, client?: ClientState): Promise<RpcResponse> {
     const id = req.id ?? null;
     try {
@@ -427,25 +437,37 @@ export function createBridge(orca: OrcaWorkerApi, options: BridgeOptions = {}): 
     fs.mkdirSync(path.dirname(socketPath), { recursive: true });
     safeUnlink(socketPath);
 
-    subscribeHostEvents();
-
-    server = net.createServer(handleConnection);
-    await new Promise<void>((resolve, reject) => {
-      if (!server) {
-        reject(new Error("Server not initialized"));
-        return;
-      }
-      server.once("error", reject);
-      server.listen(socketPath, () => {
-        server?.removeListener("error", reject);
-        try {
-          fs.chmodSync(socketPath, 0o600);
-        } catch {
-          // Best-effort permissions tightening.
-        }
-        resolve();
+    const nextServer = net.createServer(handleConnection);
+    server = nextServer;
+    try {
+      subscribeHostEvents();
+      await new Promise<void>((resolve, reject) => {
+        nextServer.once("error", reject);
+        nextServer.listen(socketPath, () => {
+          nextServer.removeListener("error", reject);
+          try {
+            fs.chmodSync(socketPath, 0o600);
+          } catch {
+            // Best-effort permissions tightening.
+          }
+          resolve();
+        });
       });
-    });
+    } catch (err) {
+      disposeHostSubscriptions();
+      if (server === nextServer) {
+        server = null;
+      }
+      if (nextServer.listening) {
+        try {
+          nextServer.close(() => {});
+        } catch {
+          // Best-effort server cleanup.
+        }
+      }
+      log(`failed to listen on ${socketPath}: ${toRpcError(err).message}`);
+      throw err;
+    }
 
     started = true;
     log(`listening on ${socketPath}`);
@@ -457,13 +479,7 @@ export function createBridge(orca: OrcaWorkerApi, options: BridgeOptions = {}): 
     }
     started = false;
 
-    for (const d of disposables.splice(0, disposables.length)) {
-      try {
-        d.dispose();
-      } catch {
-        // Ignore disposal errors during shutdown.
-      }
-    }
+    disposeHostSubscriptions();
 
     for (const client of clients) {
       try {
