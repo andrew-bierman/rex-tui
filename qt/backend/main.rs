@@ -1165,7 +1165,7 @@ impl Backend {
         }
         let mut server_facts = Value::Null;
         if let Some(slot) = self.hosts.active_slot()
-            && let Some(index) = self.hosts.index(&slot.id)
+            && let Ok(index) = self.hosts.index(&slot.id)
         {
             let endpoint = &self.settings.hosts[index].endpoint;
             self.server.observe(&slot.id, &slot.model, endpoint);
