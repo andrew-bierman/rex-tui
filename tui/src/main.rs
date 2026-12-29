@@ -17,7 +17,10 @@ use close::{CloseDialog, CloseTarget};
 use copy_mode::{CopyMode, Step};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use input_prompt::{Edit, InputPrompt, RenameTarget};
-use mouse::{Choice, Focus, FocusStatus, MenuAction, Pointer, PointerAction};
+use mouse::{
+    Choice, DividerDrag, Focus, FocusStatus, MenuAction, Pointer, PointerAction, TabAction,
+    TabChoice, TabMenu, TabStatus,
+};
 use serde_json::{Value, json};
 use settings::{Action, PaneDefaultColors, Settings, StartupFocus};
 use std::{
@@ -525,6 +528,22 @@ fn run(
             && screen.prompt.is_none()
             && link_picker.is_none()
             && close_dialog.is_none();
+        if screen
+            .divider_drag
+            .as_ref()
+            .is_some_and(|drag| !pointer_enabled || !drag.valid(&state))
+        {
+            screen.divider_drag = None;
+            screen.dirty = true;
+        }
+        if screen
+            .tab_menu
+            .as_ref()
+            .is_some_and(|menu| !pointer_enabled || matches!(menu.status(&state), TabStatus::Gone))
+        {
+            screen.tab_menu = None;
+            screen.dirty = true;
+        }
         if !pointer_enabled {
             pointer.cancel();
             screen.cancel_sidebar_mouse();
@@ -803,6 +822,79 @@ fn run(
             screen.dirty = true;
             continue;
         }
+        if let Some(menu) = screen.tab_menu.as_mut() {
+            // Keys wait for the clicked tab to open, so none reach the shell it replaces.
+            let open = matches!(menu.status(&state), TabStatus::Open);
+            let choice = match input {
+                Event::Key(key) => {
+                    consume_modal_key(&mut modal_keys, key, true);
+                    if open {
+                        menu.key(key, &state)
+                    } else {
+                        TabAction::Keep
+                    }
+                }
+                Event::Mouse(mouse) if open => {
+                    let size = terminal.size()?;
+                    menu.mouse(
+                        mouse,
+                        ratatui::layout::Rect::new(0, 0, size.width, size.height),
+                        &state,
+                    )
+                }
+                _ => TabAction::Keep,
+            };
+            match choice {
+                TabAction::Keep => {}
+                TabAction::Dismiss => screen.tab_menu = None,
+                TabAction::Choose(choice) => {
+                    screen.tab_menu = None;
+                    request_id = request_id.wrapping_add(1);
+                    let result = match choice {
+                        TabChoice::Rename => {
+                            InputPrompt::rename(&state, RenameTarget::Tab, request_id)
+                                .map(|prompt| screen.prompt = Some(prompt))
+                        }
+                        TabChoice::Close | TabChoice::CloseOthers => {
+                            let kind = if choice == TabChoice::Close {
+                                CloseTarget::Tab
+                            } else {
+                                CloseTarget::OtherTabs
+                            };
+                            match CloseDialog::start(&state, kind, request_id) {
+                                Ok((dialog, request)) => {
+                                    backend.send(request)?;
+                                    close_dialog = Some(dialog);
+                                    Ok(())
+                                }
+                                Err(message) => Err(message),
+                            }
+                        }
+                        TabChoice::MoveLeft | TabChoice::MoveRight => {
+                            let action = if choice == TabChoice::MoveLeft {
+                                Action::MoveTabLeft
+                            } else {
+                                Action::MoveTabRight
+                            };
+                            if let Some(request) = move_active_tab(&state, action) {
+                                backend.send(request)?;
+                            }
+                            Ok(())
+                        }
+                        TabChoice::Mute => {
+                            let mut request = targeted(&state, "workspace");
+                            request["action"] = json!("client.tab.mute");
+                            request["args"] = json!({});
+                            backend.send(request)?;
+                            Ok(())
+                        }
+                    };
+                    problem = result.err().unwrap_or_default().into();
+                }
+            }
+            screen.dirty = true;
+            continue;
+        }
         if screen.filtering() {
             match input {
                 Event::Key(key) => {
@@ -904,6 +996,57 @@ fn run(
                         screen.dirty = true;
                     }
                     continue;
+                }
+                // A held divider owns the pointer wherever it goes, the sidebar included.
+                if pointer_enabled {
+                    let at = ratatui::layout::Position::new(event.column, event.row);
+                    use event::{MouseButton::Left, MouseEventKind as Kind};
+                    if let Some(drag) = screen.divider_drag.as_mut() {
+                        match event.kind {
+                            Kind::Drag(Left) => drag.drag(at),
+                            Kind::Up(Left) => {
+                                if let Some(request) = screen
+                                    .divider_drag
+                                    .take()
+                                    .and_then(|drag| drag.release(&state, at))
+                                {
+                                    backend.send(request)?;
+                                }
+                            }
+                            // Any other button or the wheel gives the divider up.
+                            _ => screen.divider_drag = None,
+                        }
+                        screen.dirty = true;
+                        continue;
+                    }
+                    if event.modifiers.is_empty() {
+                        if event.kind == Kind::Down(Left)
+                            && let Some(drag) = DividerDrag::start(
+                                &state,
+                                &screen.pane_grids,
+                                screen.pane_area(),
+                                at,
+                            )
+                        {
+                            pointer.cancel();
+                            screen.divider_drag = Some(drag);
+                            continue;
+                        }
+                        if event.kind == Kind::Down(event::MouseButton::Right)
+                            // Shorter screens cannot show the whole menu.
+                            && terminal.size()?.height >= 9
+                            && let Some(window) = screen.tab_at(at)
+                            && let Some((menu, select)) = TabMenu::open(&state, window, at)
+                        {
+                            pointer.cancel();
+                            if let Some(request) = select {
+                                backend.send(request)?;
+                            }
+                            screen.tab_menu = Some(menu);
+                            screen.dirty = true;
+                            continue;
+                        }
+                    }
                 }
                 if pointer_enabled
                     && let ui::SidebarMouse::Handled(request) = screen.sidebar_mouse(&state, event)

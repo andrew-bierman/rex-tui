@@ -209,9 +209,7 @@ impl Pointer {
                 if let Some(target) = Target::at(state, grids, at) {
                     return PointerAction::Menu(Menu {
                         target,
-                        at,
-                        cursor: 0,
-                        pressed: None,
+                        list: List::new(at),
                     });
                 }
             }
@@ -246,23 +244,32 @@ impl Choice {
     }
 }
 
-pub(crate) struct Menu {
-    pub target: Target,
+/// A short popup list at the pointer, shared by the pane and tab menus.
+struct List {
     at: Position,
     cursor: usize,
     pressed: Option<usize>,
 }
 
-pub(crate) enum MenuAction {
+enum Pick {
     Keep,
     Dismiss,
-    Choose(Choice),
+    Choose(usize),
 }
 
-impl Menu {
-    fn bounds(&self, area: Rect) -> Rect {
-        let width = area.width.min(34);
-        let height = area.height.min(7);
+impl List {
+    fn new(at: Position) -> Self {
+        Self {
+            at,
+            cursor: 0,
+            pressed: None,
+        }
+    }
+
+    /// The rows, the dismiss hint and the border.
+    fn bounds(&self, area: Rect, rows: usize) -> Rect {
+        let width = area.width.min(36);
+        let height = area.height.min(rows as u16 + 3);
         Rect::new(
             self.at.x.clamp(area.left(), area.right() - width),
             self.at.y.clamp(area.top(), area.bottom() - height),
@@ -271,64 +278,52 @@ impl Menu {
         )
     }
 
-    fn choose(&self, selected: bool, can_copy: bool) -> MenuAction {
-        let choice = Choice::ITEMS[self.cursor].0;
-        if choice.enabled(selected, can_copy) {
-            MenuAction::Choose(choice)
+    fn choose(&self, enabled: &[bool]) -> Pick {
+        if enabled[self.cursor] {
+            Pick::Choose(self.cursor)
         } else {
-            MenuAction::Keep
+            Pick::Keep
         }
     }
 
-    pub fn key(&mut self, event: KeyEvent, selected: bool, can_copy: bool) -> MenuAction {
+    fn key(&mut self, event: KeyEvent, enabled: &[bool]) -> Pick {
         if event.kind != KeyEventKind::Press || !event.modifiers.is_empty() {
-            return MenuAction::Keep;
+            return Pick::Keep;
         }
         match event.code {
-            KeyCode::Esc => return MenuAction::Dismiss,
+            KeyCode::Esc => return Pick::Dismiss,
             KeyCode::Up => {
-                if let Some(index) = (0..self.cursor)
-                    .rev()
-                    .find(|index| Choice::ITEMS[*index].0.enabled(selected, can_copy))
-                {
+                if let Some(index) = (0..self.cursor).rev().find(|index| enabled[*index]) {
                     self.cursor = index;
                 }
             }
             KeyCode::Down => {
-                if let Some(index) = (self.cursor + 1..Choice::ITEMS.len())
-                    .find(|index| Choice::ITEMS[*index].0.enabled(selected, can_copy))
+                if let Some(index) = (self.cursor + 1..enabled.len()).find(|index| enabled[*index])
                 {
                     self.cursor = index;
                 }
             }
-            KeyCode::Enter => return self.choose(selected, can_copy),
+            KeyCode::Enter => return self.choose(enabled),
             _ => {}
         }
-        MenuAction::Keep
+        Pick::Keep
     }
 
-    pub fn mouse(
-        &mut self,
-        event: MouseEvent,
-        area: Rect,
-        selected: bool,
-        can_copy: bool,
-    ) -> MenuAction {
+    fn mouse(&mut self, event: MouseEvent, area: Rect, enabled: &[bool]) -> Pick {
         if !event.modifiers.is_empty() {
-            return MenuAction::Keep;
+            return Pick::Keep;
         }
-        let bounds = self.bounds(area);
+        let bounds = self.bounds(area, enabled.len());
         let at = Position::new(event.column, event.row);
         let index = (bounds.contains(at) && at.x > bounds.x && at.x + 1 < bounds.right())
             .then(|| at.y.saturating_sub(bounds.y + 1) as usize)
-            .filter(|index| event.row > bounds.y && *index < Choice::ITEMS.len());
+            .filter(|index| event.row > bounds.y && *index < enabled.len());
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) if !bounds.contains(at) => {
-                return MenuAction::Dismiss;
+                return Pick::Dismiss;
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                self.pressed =
-                    index.filter(|index| Choice::ITEMS[*index].0.enabled(selected, can_copy));
+                self.pressed = index.filter(|index| enabled[*index]);
                 if let Some(index) = self.pressed {
                     self.cursor = index;
                 }
@@ -336,38 +331,27 @@ impl Menu {
             MouseEventKind::Up(MouseButton::Left) => {
                 let pressed = self.pressed.take();
                 if pressed.is_some() && index == pressed {
-                    return self.choose(selected, can_copy);
+                    return self.choose(enabled);
                 }
             }
             _ => {}
         }
-        MenuAction::Keep
+        Pick::Keep
     }
 
-    pub fn draw(&self, frame: &mut Frame<'_>, state: &Value, chrome: Chrome, can_copy: bool) {
-        let Some(pane) = self.target.pane(state) else {
-            return;
-        };
+    fn draw(&self, frame: &mut Frame<'_>, chrome: Chrome, title: &str, rows: &[(&str, bool)]) {
         let area = frame.area();
-        if area.width < 38 || area.height < 8 {
+        if area.width < 38 || usize::from(area.height) < rows.len() + 3 {
             return;
         }
-        let bounds = self.bounds(area);
-        let selected = self.target.selected(state);
-        let label: String = text(pane, "label")
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect();
-        let title = if label.is_empty() {
-            " Pane ".into()
-        } else {
-            format!(" {} ", fit(&label, usize::from(bounds.width) - 4))
-        };
-        let mut lines: Vec<_> = Choice::ITEMS
+        let bounds = self.bounds(area, rows.len());
+        let title: String = title.chars().filter(|c| !c.is_control()).collect();
+        let title = format!(" {} ", fit(&title, usize::from(bounds.width) - 4));
+        let mut lines: Vec<_> = rows
             .iter()
             .enumerate()
-            .map(|(index, (choice, label))| {
-                if !choice.enabled(selected, can_copy) {
+            .map(|(index, (label, enabled))| {
+                if !enabled {
                     return Line::styled(
                         format!("  {label} (unavailable)"),
                         Style::new().fg(chrome.muted),
@@ -389,6 +373,310 @@ impl Menu {
             Paragraph::new(lines).block(popup(chrome, &title, bounds.width)),
             bounds,
         );
+    }
+}
+
+pub(crate) struct Menu {
+    pub target: Target,
+    list: List,
+}
+
+pub(crate) enum MenuAction {
+    Keep,
+    Dismiss,
+    Choose(Choice),
+}
+
+impl Menu {
+    fn enabled(selected: bool, can_copy: bool) -> [bool; 4] {
+        Choice::ITEMS.map(|(choice, _)| choice.enabled(selected, can_copy))
+    }
+
+    fn action(pick: Pick) -> MenuAction {
+        match pick {
+            Pick::Keep => MenuAction::Keep,
+            Pick::Dismiss => MenuAction::Dismiss,
+            Pick::Choose(index) => MenuAction::Choose(Choice::ITEMS[index].0),
+        }
+    }
+
+    pub fn key(&mut self, event: KeyEvent, selected: bool, can_copy: bool) -> MenuAction {
+        Self::action(self.list.key(event, &Self::enabled(selected, can_copy)))
+    }
+
+    pub fn mouse(
+        &mut self,
+        event: MouseEvent,
+        area: Rect,
+        selected: bool,
+        can_copy: bool,
+    ) -> MenuAction {
+        Self::action(
+            self.list
+                .mouse(event, area, &Self::enabled(selected, can_copy)),
+        )
+    }
+
+    pub fn draw(&self, frame: &mut Frame<'_>, state: &Value, chrome: Chrome, can_copy: bool) {
+        let Some(pane) = self.target.pane(state) else {
+            return;
+        };
+        let selected = self.target.selected(state);
+        let label = text(pane, "label");
+        let title = if label.chars().all(char::is_control) {
+            "Pane"
+        } else {
+            label
+        };
+        let rows = Choice::ITEMS.map(|(choice, label)| (label, choice.enabled(selected, can_copy)));
+        self.list.draw(frame, chrome, title, &rows);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabChoice {
+    Rename,
+    MoveLeft,
+    MoveRight,
+    Mute,
+    CloseOthers,
+    Close,
+}
+
+impl TabChoice {
+    const ITEMS: [(Self, &'static str); 6] = [
+        (Self::Rename, "Rename tab…"),
+        (Self::MoveLeft, "Move tab left"),
+        (Self::MoveRight, "Move tab right"),
+        (Self::Mute, "Mute or unmute tab"),
+        (Self::CloseOthers, "Close other tabs…"),
+        (Self::Close, "Close tab…"),
+    ];
+}
+
+const TAB_SCOPE: [&str; 4] = ["host", "epoch", "session", "window"];
+
+/// A right-click on the tab strip. The workspace actions work on the open tab, so a click on
+/// another one opens it first and the menu follows.
+pub(crate) struct TabMenu {
+    scope: Value,
+    deadline: Instant,
+    list: List,
+}
+
+pub(crate) enum TabStatus {
+    /// Waiting for the clicked tab to open.
+    Pending,
+    Open,
+    Gone,
+}
+
+pub(crate) enum TabAction {
+    Keep,
+    Dismiss,
+    Choose(TabChoice),
+}
+
+impl TabMenu {
+    /// The menu for `window`, and the request that opens that tab if it is not the open one.
+    pub fn open(state: &Value, window: &str, at: Position) -> Option<(Self, Option<Value>)> {
+        if state["connected"] != true || state["hosts"]["pending"] == true {
+            return None;
+        }
+        let mut scope = targeted(state, "select_window");
+        scope["window"] = json!(window);
+        let select = (state["window"] != window).then(|| scope.clone());
+        let menu = Self {
+            scope,
+            deadline: Instant::now() + Duration::from_secs(2),
+            list: List::new(at),
+        };
+        Some((menu, select))
+    }
+
+    pub fn status(&self, state: &Value) -> TabStatus {
+        let same = |keys: &[&str]| keys.iter().all(|key| state[*key] == self.scope[*key]);
+        if state["connected"] != true || !same(&TAB_SCOPE[..3]) {
+            TabStatus::Gone
+        } else if same(&TAB_SCOPE) && state["hosts"]["pending"] != true {
+            TabStatus::Open
+        } else if Instant::now() < self.deadline {
+            TabStatus::Pending
+        } else {
+            TabStatus::Gone
+        }
+    }
+
+    fn enabled(state: &Value) -> [bool; 6] {
+        let tabs = items(&state["windows"]);
+        let index = tabs.iter().position(|tab| tab["id"] == state["window"]);
+        TabChoice::ITEMS.map(|(choice, _)| match choice {
+            TabChoice::MoveLeft => index.is_some_and(|index| index > 0),
+            TabChoice::MoveRight => index.is_some_and(|index| index + 1 < tabs.len()),
+            TabChoice::CloseOthers => tabs.len() > 1,
+            TabChoice::Rename | TabChoice::Mute | TabChoice::Close => true,
+        })
+    }
+
+    fn action(pick: Pick) -> TabAction {
+        match pick {
+            Pick::Keep => TabAction::Keep,
+            Pick::Dismiss => TabAction::Dismiss,
+            Pick::Choose(index) => TabAction::Choose(TabChoice::ITEMS[index].0),
+        }
+    }
+
+    pub fn key(&mut self, event: KeyEvent, state: &Value) -> TabAction {
+        Self::action(self.list.key(event, &Self::enabled(state)))
+    }
+
+    pub fn mouse(&mut self, event: MouseEvent, area: Rect, state: &Value) -> TabAction {
+        Self::action(self.list.mouse(event, area, &Self::enabled(state)))
+    }
+
+    pub fn draw(&self, frame: &mut Frame<'_>, state: &Value, chrome: Chrome) {
+        if !matches!(self.status(state), TabStatus::Open) {
+            return;
+        }
+        let title = items(&state["windows"])
+            .iter()
+            .find(|tab| tab["id"] == state["window"])
+            .map(|tab| text(tab, "label"))
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or("Tab");
+        let enabled = Self::enabled(state);
+        let rows: Vec<_> = TabChoice::ITEMS
+            .iter()
+            .zip(enabled)
+            .map(|((_, label), enabled)| (*label, enabled))
+            .collect();
+        self.list.draw(frame, chrome, title, &rows);
+    }
+}
+
+const DIVIDER_SCOPE: [&str; 5] = ["host", "epoch", "session", "window", "pane"];
+/// The smallest pane a drag leaves on either side: a border and a cell between.
+const SMALLEST: u16 = 3;
+
+/// A split divider held by the left button. The server is told once, on release.
+pub(crate) struct DividerDrag {
+    target: Value,
+    divider: Value,
+    /// The cells of the split this divider divides.
+    split: Rect,
+    /// The first column or row of the second side, at the press and now.
+    from: u16,
+    to: u16,
+    /// How far the press was from that column or row.
+    grab: u16,
+}
+
+impl DividerDrag {
+    /// The divider under `at`. Only pane borders are draggable, never a pane's contents.
+    pub fn start(state: &Value, grids: &[Grid], area: Rect, at: Position) -> Option<Self> {
+        if state["connected"] != true
+            || state["hosts"]["pending"] == true
+            || grids.iter().any(|grid| grid.area.contains(at))
+        {
+            return None;
+        }
+        items(&state["dividers"])
+            .iter()
+            .filter_map(|divider| {
+                let split = crate::ui::split_rectangle(area, &divider["rect"])?;
+                let horizontal = divider["horizontal"].as_bool()?;
+                let ratio = divider["ratio"].as_f64()?;
+                let fraction = items(&divider["rect"]);
+                // Rounded as `split_rectangle` rounds the second pane's edge.
+                let (start, size, full) = if horizontal {
+                    (0, 2, area.width)
+                } else {
+                    (1, 3, area.height)
+                };
+                let edge = fraction.get(start)?.as_f64()? + fraction.get(size)?.as_f64()? * ratio;
+                let from = (edge * f64::from(full)).round() as u16
+                    + if horizontal { area.x } else { area.y };
+                let pointer = if horizontal { at.x } else { at.y };
+                // Both borders that meet at the divider.
+                let held = split.contains(at) && (pointer + 1 == from || pointer == from);
+                held.then(|| Self {
+                    target: targeted(state, "workspace"),
+                    divider: divider.clone(),
+                    split,
+                    from,
+                    to: from,
+                    grab: from - pointer,
+                })
+            })
+            // Where splits meet, the innermost one.
+            .min_by_key(|drag| u32::from(drag.split.width) * u32::from(drag.split.height))
+    }
+
+    fn horizontal(&self) -> bool {
+        self.divider["horizontal"] == true
+    }
+
+    /// The divider's first cell and length along the split.
+    fn span(&self) -> (u16, u16) {
+        if self.horizontal() {
+            (self.split.x, self.split.width)
+        } else {
+            (self.split.y, self.split.height)
+        }
+    }
+
+    pub fn valid(&self, state: &Value) -> bool {
+        state["connected"] == true
+            && state["hosts"]["pending"] != true
+            && DIVIDER_SCOPE
+                .iter()
+                .all(|key| state[*key] == self.target[*key])
+            && items(&state["dividers"]).contains(&self.divider)
+    }
+
+    pub fn drag(&mut self, at: Position) {
+        let (start, length) = self.span();
+        let low = start + SMALLEST.min(length / 2);
+        let high = (start + length).saturating_sub(SMALLEST).max(low);
+        let pointer = if self.horizontal() { at.x } else { at.y };
+        self.to = pointer.saturating_add(self.grab).clamp(low, high);
+    }
+
+    /// The resize to ask for, unless the divider ends where it began.
+    pub fn release(mut self, state: &Value, at: Position) -> Option<Value> {
+        self.drag(at);
+        if !self.valid(state) || self.to == self.from {
+            return None;
+        }
+        let (start, length) = self.span();
+        let mut request = self.target;
+        request["action"] = json!("pane.resize_divider");
+        request["args"] = json!({
+            "before": self.divider["before"],
+            "after": self.divider["after"],
+            "ratio": f64::from(self.to - start) / f64::from(length),
+        });
+        Some(request)
+    }
+
+    /// Show where the divider would go while it is held.
+    pub fn draw(&self, frame: &mut Frame<'_>, chrome: Chrome) {
+        if self.to == self.from {
+            return;
+        }
+        let (line, symbol) = if self.horizontal() {
+            (Rect::new(self.to, self.split.y, 1, self.split.height), "┃")
+        } else {
+            (Rect::new(self.split.x, self.to, self.split.width, 1), "━")
+        };
+        let buffer = frame.buffer_mut();
+        for y in line.top()..line.bottom() {
+            for x in line.left()..line.right() {
+                if let Some(cell) = buffer.cell_mut((x, y)) {
+                    cell.set_symbol(symbol).set_fg(chrome.accent);
+                }
+            }
+        }
     }
 }
 
@@ -605,5 +893,124 @@ mod tests {
             menu.mouse(up, area, true, false),
             MenuAction::Choose(Choice::SplitRight)
         ));
+    }
+
+    fn split_fixture(horizontal: bool) -> (Value, Vec<Grid>, Rect) {
+        let rects = if horizontal {
+            [json!([0.0, 0.0, 0.5, 1.0]), json!([0.5, 0.0, 0.5, 1.0])]
+        } else {
+            [json!([0.0, 0.0, 1.0, 0.5]), json!([0.0, 0.5, 1.0, 0.5])]
+        };
+        let pane = |id: &str, rect: &Value| {
+            json!({"pane":id,"rect":rect,"terminal":{"connected":true,"generation":1},
+                "frame":{"cols":200,"rows":100}})
+        };
+        let state = json!({
+            "host":"h","epoch":1,"session":"s","window":"w","pane":"a","connected":true,
+            "panes":[pane("a", &rects[0]), pane("b", &rects[1])],
+            "dividers":[{"before":"a","after":"b","horizontal":horizontal,
+                "rect":[0.0,0.0,1.0,1.0],"ratio":0.5}]
+        });
+        let area = Rect::new(10, 3, 40, 20);
+        // Each pane's contents, inside its border.
+        let grids = state["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pane| {
+                let outer = crate::ui::split_rectangle(area, &pane["rect"]).unwrap();
+                let inner = outer.inner(ratatui::layout::Margin::new(1, 1));
+                Grid::new(pane, inner).unwrap()
+            })
+            .collect();
+        (state, grids, area)
+    }
+
+    #[test]
+    fn a_divider_is_held_by_either_border_and_resizes_on_release() {
+        for (horizontal, presses, to, ratio) in [
+            (true, [(29, 8), (30, 8)], (35, 8), [0.65, 0.625]),
+            (false, [(20, 12), (20, 13)], (20, 18), [0.8, 0.75]),
+        ] {
+            let (state, grids, area) = split_fixture(horizontal);
+            for (press, ratio) in presses.into_iter().zip(ratio) {
+                let drag = DividerDrag::start(&state, &grids, area, press.into()).unwrap();
+                let request = drag.release(&state, to.into()).unwrap();
+                assert_eq!(request["op"], "workspace");
+                assert_eq!(request["action"], "pane.resize_divider");
+                assert_eq!(request["window"], "w");
+                assert_eq!(
+                    request["args"],
+                    json!({"before":"a","after":"b","ratio":ratio})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_is_clamped_and_dropped_when_nothing_moved_or_the_split_changed() {
+        let (mut state, grids, area) = split_fixture(true);
+        let press = Position::new(30, 8);
+        let start = || DividerDrag::start(&state, &grids, area, press).unwrap();
+        let ratio = |x| {
+            start().release(&state, Position::new(x, 8)).unwrap()["args"]["ratio"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(ratio(0), 3.0 / 40.0);
+        assert_eq!(ratio(200), 37.0 / 40.0);
+        assert!(start().release(&state, press).is_none());
+        for at in [(20, 8), (31, 8), (28, 8), (30, 40)] {
+            assert!(
+                DividerDrag::start(&state, &grids, area, at.into()).is_none(),
+                "{at:?}"
+            );
+        }
+        let held = start();
+        state["dividers"][0]["ratio"] = json!(0.6);
+        assert!(held.release(&state, Position::new(35, 8)).is_none());
+    }
+
+    #[test]
+    fn a_tab_menu_opens_the_clicked_tab_then_offers_its_actions() {
+        let (mut state, _) = fixture();
+        state["window"] = json!("one");
+        state["windows"] = json!([{"id":"one","label":"One"},{"id":"two","label":"Two"}]);
+        let at = Position::new(40, 2);
+        let (menu, select) = TabMenu::open(&state, "one", at).unwrap();
+        assert!(select.is_none());
+        assert!(matches!(menu.status(&state), TabStatus::Open));
+        let (mut menu, select) = TabMenu::open(&state, "two", at).unwrap();
+        let select = select.unwrap();
+        assert_eq!(select["op"], "select_window");
+        assert_eq!(select["window"], "two");
+        assert!(matches!(menu.status(&state), TabStatus::Pending));
+        state["window"] = json!("two");
+        assert!(matches!(menu.status(&state), TabStatus::Open));
+        let press = |code| KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+        // The last tab cannot move right, so Down passes over it.
+        menu.key(press(KeyCode::Down), &state);
+        menu.key(press(KeyCode::Down), &state);
+        assert!(matches!(
+            menu.key(press(KeyCode::Enter), &state),
+            TabAction::Choose(TabChoice::Mute)
+        ));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| menu.draw(frame, &state, Chrome::default()))
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for row in ["Two", "Move tab right (unavailable)", "Close tab…"] {
+            assert!(screen.contains(row), "{row}");
+        }
+        state["epoch"] = json!(9);
+        assert!(matches!(menu.status(&state), TabStatus::Gone));
     }
 }
