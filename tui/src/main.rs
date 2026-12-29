@@ -1039,13 +1039,19 @@ fn run(
                         }
                     }
                     Some(
-                        action @ (Action::CloseSession | Action::CloseTab | Action::ClosePane),
+                        action @ (Action::CloseSession
+                        | Action::CloseTab
+                        | Action::ClosePane
+                        | Action::CloseOtherTabs
+                        | Action::CloseOtherPanes),
                     ) => {
                         if key.kind == KeyEventKind::Press {
                             request_id = request_id.wrapping_add(1);
                             let kind = match action {
                                 Action::CloseSession => CloseTarget::Session,
                                 Action::CloseTab => CloseTarget::Tab,
+                                Action::CloseOtherTabs => CloseTarget::OtherTabs,
+                                Action::CloseOtherPanes => CloseTarget::OtherPanes,
                                 _ => CloseTarget::FocusedPane,
                             };
                             match CloseDialog::start(&state, kind, request_id) {
