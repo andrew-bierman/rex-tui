@@ -23,8 +23,8 @@ The feature roadmap takes its cues from the official [Rex for Mac actions](https
 
 | Area | Planned work |
 | --- | --- |
-| Navigation | Global session and tab switcher and recent-tab history |
-| Workspace controls | Move, zoom, and balance panes, plus close-others and floating panes |
+| Navigation | Global session and tab switcher |
+| Workspace controls | Floating panes |
 | Scrollback | Prompt jumps and keyboard copy mode |
 | Activity | Work grouped by session or priority |
 | Hosts and files | Host management, SSH setup guidance, device pairing, paths, and file insertion |
