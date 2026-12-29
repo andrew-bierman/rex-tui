@@ -64,8 +64,8 @@ sweeping shared temporary directories or caches.
 
 These still write PID-named files directly under `std::env::temp_dir()` and clean up by hand,
 so they honour `TMPDIR` (a private run keeps their files private) but a failing test can leave
-one behind: the settings, fonts, shortcuts and recent-path fixtures in `src/settings*`,
-`src/app/font_settings_tests.rs`, `src/app/fonts.rs`, `src/connection/tests.rs`,
+one behind: the font fixtures in `src/app/font_settings_tests.rs` and `src/app/fonts.rs`,
+`src/connection/tests.rs`,
 `src/ssh.rs`, `src/ssh/setup.rs`, `src/update.rs`, `src/upload.rs`, `src/terminal_theme.rs`
 and `src/bin/update_probe.rs`, plus the screenshot fixtures in the capture tests. Moving one to
 a `Folder`-style guard is a small change; it was not part of this one. `Cleanup::keep` in the

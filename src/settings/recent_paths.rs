@@ -105,8 +105,8 @@ mod tests {
 
     #[test]
     fn recent_paths_save_load_drops_hostile_or_disabled_history() {
-        let path =
-            std::env::temp_dir().join(format!("rex-recent-paths-{}.json", std::process::id()));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("recent-paths.json");
         let mut s = Settings::default();
         let endpoint = s.hosts[0].endpoint.clone();
         s.remember_path(&endpoint, "/safe/Alice's folder".into(), true);
@@ -141,6 +141,5 @@ mod tests {
         assert!(loaded.recent_paths.is_empty());
         loaded.save(&path).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("/safe/"));
-        std::fs::remove_file(path).unwrap();
     }
 }

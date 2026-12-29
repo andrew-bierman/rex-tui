@@ -279,7 +279,8 @@ mod tests {
 
     #[test]
     fn every_choice_round_trips_through_a_saved_file() {
-        let path = std::env::temp_dir().join(format!("rex-typography-{}.json", std::process::id()));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("typography.json");
         for style in FontStyle::ALL {
             for bold_italic in BoldItalic::ALL {
                 for spacing_unit in SpacingUnit::ALL {
@@ -297,6 +298,5 @@ mod tests {
                 }
             }
         }
-        std::fs::remove_file(path).ok();
     }
 }

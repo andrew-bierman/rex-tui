@@ -490,8 +490,8 @@ mod tests {
     fn pane_padding_defaults_clamps_and_round_trips_zero() {
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(old.pane_padding, 8.);
-        let path =
-            std::env::temp_dir().join(format!("rex-padding-settings-{}.json", std::process::id()));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("padding-settings.json");
         for (padding, expected) in [(-1., 0.), (0., 0.), (12., 12.), (100., 32.)] {
             Settings {
                 pane_padding: padding,
@@ -501,7 +501,6 @@ mod tests {
             .unwrap();
             assert_eq!(Settings::load(&path).unwrap().pane_padding, expected);
         }
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -511,11 +510,10 @@ mod tests {
             "font_fallbacks": ["Noto Sans CJK JP", "Noto Color Emoji"]
         });
         let settings: Settings = serde_json::from_value(json.clone()).unwrap();
-        let path =
-            std::env::temp_dir().join(format!("rex-font-settings-{}.json", std::process::id()));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("font-settings.json");
         settings.save(&path).unwrap();
         let saved = serde_json::to_value(Settings::load(&path).unwrap()).unwrap();
-        std::fs::remove_file(path).unwrap();
         assert_eq!(saved["font_family"], json["font_family"]);
         assert_eq!(saved["font_fallbacks"], json["font_fallbacks"]);
     }
@@ -719,10 +717,8 @@ mod tests {
                 .is_none(),
             "an unset folder is not written"
         );
-        let path = std::env::temp_dir().join(format!(
-            "rex-downloads-settings-{}.json",
-            std::process::id()
-        ));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("downloads-settings.json");
         for directory in [Some("~/Downloads/rex"), Some("/srv/files"), None] {
             let mut settings = Settings::default();
             settings.downloads.directory = directory.map(str::to_owned);
@@ -748,7 +744,6 @@ mod tests {
             Some("/a/b"),
             "the key is downloads.directory"
         );
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
