@@ -52,10 +52,28 @@ pub enum Action {
     MoveSidebarUp,
     MoveSidebarDown,
     OpenLinks,
+    ZoomPane,
+    BalancePanes,
+    SwapPaneLeft,
+    SwapPaneRight,
+    SwapPaneUp,
+    SwapPaneDown,
+    CloseOtherPanes,
+    CloseOtherTabs,
+    MuteTab,
+    HistoryBack,
+    HistoryForward,
     Quit,
 }
 
-const DEFAULT_KEYS: [(Action, &str); 37] = [
+/// The binding that turns a shortcut off. As a built-in default it marks a command that is
+/// run from the palette until someone gives it a key.
+const UNBOUND: &str = "none";
+
+/// The cells the command palette gives to a shortcut before the command's name.
+const PALETTE_KEY_CELLS: usize = 17;
+
+const DEFAULT_KEYS: [(Action, &str); 48] = [
     (Action::Settings, "F1"),
     (Action::NewSession, "F2"),
     (Action::PreviousTab, "F3"),
@@ -93,6 +111,17 @@ const DEFAULT_KEYS: [(Action, &str); 37] = [
     (Action::MoveSidebarUp, "Alt+Shift+Up"),
     (Action::MoveSidebarDown, "Alt+Shift+Down"),
     (Action::OpenLinks, "Alt+o"),
+    (Action::ZoomPane, "Alt+z"),
+    (Action::BalancePanes, "Alt+="),
+    (Action::SwapPaneLeft, "Ctrl+Alt+Shift+Left"),
+    (Action::SwapPaneRight, "Ctrl+Alt+Shift+Right"),
+    (Action::SwapPaneUp, "Ctrl+Alt+Shift+Up"),
+    (Action::SwapPaneDown, "Ctrl+Alt+Shift+Down"),
+    (Action::CloseOtherPanes, UNBOUND),
+    (Action::CloseOtherTabs, UNBOUND),
+    (Action::MuteTab, UNBOUND),
+    (Action::HistoryBack, UNBOUND),
+    (Action::HistoryForward, UNBOUND),
 ];
 
 impl Action {
@@ -141,24 +170,51 @@ impl Action {
             Self::MoveSidebarUp => "Move sidebar row up",
             Self::MoveSidebarDown => "Move sidebar row down",
             Self::OpenLinks => "Choose a visible web link",
+            Self::ZoomPane => "Zoom or restore pane",
+            Self::BalancePanes => "Balance splits",
+            Self::SwapPaneLeft => "Swap pane left",
+            Self::SwapPaneRight => "Swap pane right",
+            Self::SwapPaneUp => "Swap pane up",
+            Self::SwapPaneDown => "Swap pane down",
+            Self::CloseOtherPanes => "Close other panes",
+            Self::CloseOtherTabs => "Close other tabs",
+            Self::MuteTab => "Mute or unmute tab",
+            Self::HistoryBack => "Go back in tab history",
+            Self::HistoryForward => "Go forward in tab history",
             Self::Quit => "Detach and quit",
         }
     }
 }
 
 impl Settings {
+    /// The commands to offer for `query`. One without a built-in shortcut is always offered,
+    /// since nothing else leads to it; turning off any other shortcut hides its command.
     pub(crate) fn palette_actions(&self, query: &str, sidebar: bool) -> Vec<(Action, &str, &str)> {
         let query = query.to_lowercase();
         DEFAULT_KEYS
             .iter()
-            .filter_map(|&(action, _)| {
-                let key = self.shortcut(action)?;
+            .filter_map(|&(action, fallback)| {
+                let key = match self.keys.get(&action) {
+                    Some(binding) => binding.palette_label.as_str(),
+                    None if fallback == UNBOUND => "",
+                    None => return None,
+                };
                 let label = action.help_label();
                 let aliases = match action {
                     Action::NewSession => "create workspace",
                     Action::NewTab => "shell window",
                     Action::Find => "scrollback history search",
                     Action::FilterSidebar => "host session tab search",
+                    Action::ZoomPane => "maximize fullscreen unzoom",
+                    Action::BalancePanes => "equalize even panes",
+                    Action::SwapPaneLeft
+                    | Action::SwapPaneRight
+                    | Action::SwapPaneUp
+                    | Action::SwapPaneDown => "move exchange",
+                    Action::CloseOtherPanes | Action::CloseOtherTabs => "only",
+                    Action::MuteTab => "silence notifications attention",
+                    Action::HistoryBack => "recent previous last",
+                    Action::HistoryForward => "recent next",
                     _ => "",
                 };
                 (action != Action::Settings
@@ -252,6 +308,25 @@ impl Chord {
 struct Binding {
     chord: Chord,
     label: String,
+    /// `label`, with a space after one that fills the palette's column by itself and would
+    /// otherwise run into the command's name.
+    palette_label: String,
+}
+
+impl Binding {
+    fn new(chord: Chord, label: String) -> Self {
+        let gap = if label.chars().count() < PALETTE_KEY_CELLS {
+            ""
+        } else {
+            " "
+        };
+        let palette_label = format!("{label}{gap}");
+        Self {
+            chord,
+            label,
+            palette_label,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -513,6 +588,17 @@ impl Settings {
                     | Action::MoveSidebarUp
                     | Action::MoveSidebarDown
                     | Action::OpenLinks
+                    | Action::ZoomPane
+                    | Action::BalancePanes
+                    | Action::SwapPaneLeft
+                    | Action::SwapPaneRight
+                    | Action::SwapPaneUp
+                    | Action::SwapPaneDown
+                    | Action::CloseOtherPanes
+                    | Action::CloseOtherTabs
+                    | Action::MuteTab
+                    | Action::HistoryBack
+                    | Action::HistoryForward
             )
         };
         let mut defaults = DEFAULT_KEYS;
@@ -530,7 +616,7 @@ impl Settings {
             let binding = file.keys.remove(&action);
             let optional_default = binding.is_none() && is_optional_default(action);
             let label = binding.unwrap_or_else(|| fallback.into());
-            if label.eq_ignore_ascii_case("none") {
+            if label.eq_ignore_ascii_case(UNBOUND) {
                 continue;
             }
             let chord =
@@ -542,7 +628,7 @@ impl Settings {
                 }
                 bail!("Duplicate shortcut {label} for {other:?} and {action:?}");
             }
-            keys.insert(action, Binding { chord, label });
+            keys.insert(action, Binding::new(chord, label));
         }
         Ok(Self {
             theme: file.theme,
@@ -889,8 +975,9 @@ pub mod tests {
         let settings = Settings::from_file(file, Path::new("")).unwrap();
         assert_eq!(settings.theme, "terminal");
         for (action, key) in DEFAULT_KEYS {
-            let expected =
-                (!matches!(action, Action::ComposeInput | Action::CopySelection)).then_some(key);
+            let bound =
+                key != UNBOUND && !matches!(action, Action::ComposeInput | Action::CopySelection);
+            let expected = bound.then_some(key);
             assert_eq!(settings.shortcut(action), expected);
         }
     }
@@ -921,6 +1008,128 @@ pub mod tests {
         assert_eq!(
             settings.palette_actions("filter sidebar", true)[0].0,
             Action::FilterSidebar
+        );
+    }
+
+    #[test]
+    fn workspace_verb_defaults_yield_to_existing_custom_shortcuts() {
+        let file = toml::from_str(
+            r#"[keys]
+            next_tab = "Alt+z"
+            new_tab = "Alt+="
+            previous_tab = "Ctrl+Alt+Shift+Left"
+            swap_pane_up = "Alt+k"
+            close_other_tabs = "Alt+t"
+        "#,
+        )
+        .unwrap();
+        let settings = Settings::from_file(file, Path::new("")).unwrap();
+        assert_eq!(settings.shortcut(Action::NextTab), Some("Alt+z"));
+        assert_eq!(settings.shortcut(Action::ZoomPane), None);
+        assert_eq!(settings.shortcut(Action::NewTab), Some("Alt+="));
+        assert_eq!(settings.shortcut(Action::BalancePanes), None);
+        assert_eq!(
+            settings.shortcut(Action::PreviousTab),
+            Some("Ctrl+Alt+Shift+Left")
+        );
+        assert_eq!(settings.shortcut(Action::SwapPaneLeft), None);
+        assert_eq!(
+            settings.shortcut(Action::SwapPaneRight),
+            Some("Ctrl+Alt+Shift+Right")
+        );
+        assert_eq!(settings.shortcut(Action::SwapPaneUp), Some("Alt+k"));
+        assert_eq!(
+            settings.action(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::ALT)),
+            Some(Action::CloseOtherTabs)
+        );
+    }
+
+    #[test]
+    fn workspace_verb_defaults_match_their_key_events() {
+        let settings = Settings::default();
+        let swap = KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT;
+        for (code, modifiers, action) in [
+            (KeyCode::Char('z'), KeyModifiers::ALT, Action::ZoomPane),
+            (KeyCode::Char('='), KeyModifiers::ALT, Action::BalancePanes),
+            (KeyCode::Left, swap, Action::SwapPaneLeft),
+            (KeyCode::Right, swap, Action::SwapPaneRight),
+            (KeyCode::Up, swap, Action::SwapPaneUp),
+            (KeyCode::Down, swap, Action::SwapPaneDown),
+        ] {
+            assert_eq!(
+                settings.action(KeyEvent::new(code, modifiers)),
+                Some(action)
+            );
+        }
+    }
+
+    #[test]
+    fn palette_only_commands_are_listed_without_a_key_and_found_by_alias() {
+        let palette_only = [
+            (Action::CloseOtherPanes, "Close other panes"),
+            (Action::CloseOtherTabs, "Close other tabs"),
+            (Action::MuteTab, "Mute or unmute tab"),
+            (Action::HistoryBack, "Go back in tab history"),
+            (Action::HistoryForward, "Go forward in tab history"),
+        ];
+        let settings = Settings::default();
+        let commands = settings.palette_actions("", false);
+        for (action, label) in palette_only {
+            assert_eq!(settings.shortcut(action), None);
+            assert!(commands.contains(&(action, "", label)), "{action:?}");
+            assert!(settings.shortcut_help().all(|(_, help)| help != label));
+        }
+        for (query, action) in [
+            ("silence", Action::MuteTab),
+            ("recent back", Action::HistoryBack),
+            ("recent forward", Action::HistoryForward),
+            ("maximize", Action::ZoomPane),
+            ("equalize", Action::BalancePanes),
+            ("move pane left", Action::SwapPaneLeft),
+        ] {
+            let found: Vec<_> = settings
+                .palette_actions(query, false)
+                .into_iter()
+                .map(|(action, ..)| action)
+                .collect();
+            assert_eq!(found, [action], "{query}");
+        }
+
+        let file = toml::from_str("[keys]\nmute_tab = \"Alt+m\"\nhistory_back = \"none\"").unwrap();
+        let settings = Settings::from_file(file, Path::new("")).unwrap();
+        assert_eq!(
+            settings.palette_actions("mute", false),
+            [(Action::MuteTab, "Alt+m", "Mute or unmute tab")]
+        );
+        assert_eq!(
+            settings.palette_actions("go back", false),
+            [(Action::HistoryBack, "", "Go back in tab history")]
+        );
+    }
+
+    #[test]
+    fn disabling_a_command_with_a_default_key_still_hides_it_from_the_palette() {
+        let file = toml::from_str("[keys]\nzoom_pane = \"none\"\nswap_pane_up = \"NONE\"").unwrap();
+        let settings = Settings::from_file(file, Path::new("")).unwrap();
+        assert!(settings.palette_actions("zoom", false).is_empty());
+        assert!(settings.palette_actions("swap up", false).is_empty());
+        assert_eq!(
+            settings.palette_actions("swap down", false)[0].0,
+            Action::SwapPaneDown
+        );
+    }
+
+    #[test]
+    fn long_shortcuts_stay_apart_from_the_command_name_in_the_palette() {
+        let settings = Settings::default();
+        for (action, key, label) in settings.palette_actions("", true) {
+            let row = format!("{key:<PALETTE_KEY_CELLS$}{label}");
+            let shown = settings.shortcut(action).unwrap_or_default();
+            assert!(row.starts_with(&format!("{shown} ")), "{row}");
+        }
+        assert_eq!(
+            settings.shortcut(Action::SwapPaneLeft),
+            Some("Ctrl+Alt+Shift+Left")
         );
     }
 
