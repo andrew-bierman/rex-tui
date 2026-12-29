@@ -42,15 +42,17 @@ jobs:
         with:
           persist-credentials: false
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
-      - name: Install Lua 5.1 and Bun
+      - name: Install Lua 5.1, LuaJIT, and Bun
         run: |
           sudo apt-get update
-          sudo apt-get install -y lua5.1
+          sudo apt-get install -y lua5.1 luajit
           mise install bun@latest
       - name: Orca plugin tests
         run: mise exec bun@latest -- bun test --cwd plugins/orca/orca-plugin
-      - name: Rex Lua plugin tests
-        run: lua5.1 plugins/orca/rex-plugin/tests/test_rex_orca.lua
+      - name: Rex Lua plugin tests (Lua 5.1 and LuaJIT)
+        run: |
+          lua5.1 plugins/orca/rex-plugin/tests/test_rex_orca.lua
+          luajit plugins/orca/rex-plugin/tests/test_rex_orca.lua
 
   linux:
     name: Linux
@@ -152,7 +154,9 @@ jobs:
       - name: Library and probes, without the UI
         run: cargo check --locked --no-default-features
       - name: Lint every target and feature
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        run: |
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo clippy --manifest-path tui/Cargo.toml --locked --all-targets --all-features -- -D warnings
       - name: Build the app
         run: cargo build --locked --bin rex-rune
       - name: The app starts
@@ -160,7 +164,9 @@ jobs:
           test "$(target/debug/rex-rune --version)" = "rex-rune $(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           target/debug/rex-rune --help > /dev/null
       - name: Unit and headless UI tests
-        run: cargo test --locked --all-features
+        run: |
+          cargo test --locked --all-features
+          cargo test --manifest-path tui/Cargo.toml --locked
 
   windows:
     name: Windows
