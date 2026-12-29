@@ -86,6 +86,7 @@ fi
 Press **F1**, then **/** to search commands by name or shortcut. Use **↑ / ↓**
 to select and **Enter** to run. **Esc** returns to help, and **Tab** from help
 opens settings. Sidebar-only commands are offered when the sidebar has focus.
+Commands with no default shortcut are listed there too, with an empty key column.
 
 Use `rex-tui --version` to check which frontend build is installed. Use
 `rex-tui --help` for launch and settings flags, or `rex --help` for server and
@@ -112,6 +113,10 @@ session automation.
 | Ctrl+Alt+Arrow | Focus the adjacent pane in that direction |
 | F8 / F9 | Split the focused pane right or down |
 | Ctrl+Shift+Arrow | Move a divider next to the focused pane |
+| Alt+z | Zoom the focused pane, or restore the split |
+| Alt+= | Balance the splits in the active tab |
+| Ctrl+Alt+Shift+Arrow | Swap the focused pane with its neighbor in that direction |
+| Palette only | Close other panes, close other tabs, mute or unmute the tab, go back or forward in tab history |
 | F10 | Exit while leaving server sessions running |
 | Alt+PageUp / Alt+PageDown | Scroll the active pane back or forward |
 | Alt+o | Choose a visible web link in the active pane on Linux |
@@ -124,6 +129,16 @@ original sidebar selection and folds. Remap `/` with `filter_sidebar` in `[keys]
 
 Directional focus stops at the edge of the split layout. Remap it with
 `focus_left`, `focus_right`, `focus_up`, and `focus_down` in `[keys]`.
+
+While a pane is zoomed, restore it before balancing, swapping, or closing the
+other panes. Remap these with `zoom_pane`, `balance_panes`, `swap_pane_left`,
+`swap_pane_right`, `swap_pane_up`, and `swap_pane_down` in `[keys]`.
+
+The palette-only commands have no default shortcut, so they take no keys from
+your shell. Set `close_other_panes`, `close_other_tabs`, `mute_tab`,
+`history_back`, or `history_forward` in `[keys]` to bind one. Setting it to
+`"none"` removes the shortcut and keeps the command in the palette. Closing the
+others asks first, and tab history covers the tabs you visited on every host.
 
 Tab moves keep the same tab active and stop at the ends of the tab strip.
 Remap them with `move_tab_left` and `move_tab_right` in `[keys]`.
@@ -280,7 +295,8 @@ reverse video uses the server colors for the reversed palette.
 Shortcut overrides accept function keys, ASCII characters, and named keys
 such as `Enter`, `Tab`, `PageUp`, and `Escape`. Prefix modifiers with
 `Ctrl+`, `Alt+`, `Shift+` or `Super+`. Use `"none"` to disable an
-action. Shortcuts must be unique, and some chords can be reserved by the
+action, which also hides it from the palette if it has a default shortcut.
+Shortcuts must be unique, and some chords can be reserved by the
 terminal emulator or desktop.
 
 The built-in `terminal` theme uses the terminal emulator's palette. To add
