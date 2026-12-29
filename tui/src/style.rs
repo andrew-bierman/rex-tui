@@ -85,3 +85,39 @@ pub(crate) fn strip_colors(buffer: &mut Buffer) {
         cell.bg = Color::Reset;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_truncates_with_ellipsis_and_handles_zero_width() {
+        assert_eq!(fit("hello", 5), "hello");
+        assert_eq!(fit("hello world", 5), "hell…");
+        assert_eq!(fit("hello", 1), "…");
+        assert_eq!(fit("hello", 0), "");
+    }
+
+    #[test]
+    fn tail_keeps_trailing_graphemes_within_cell_budget() {
+        assert_eq!(tail("abcdef", 4), "cdef");
+        assert_eq!(tail("abc", 5), "abc");
+        assert_eq!(tail("abc", 0), "");
+    }
+
+    #[test]
+    fn centered_clamps_to_container_bounds() {
+        let area = Rect::new(10, 5, 20, 10);
+        assert_eq!(centered(area, 10, 4), Rect::new(15, 8, 10, 4));
+        assert_eq!(centered(area, 40, 20), area);
+    }
+
+    #[test]
+    fn strip_colors_resets_fg_and_bg() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
+        buffer[(0, 0)].set_fg(Color::Red).set_bg(Color::Blue);
+        strip_colors(&mut buffer);
+        assert_eq!(buffer[(0, 0)].fg, Color::Reset);
+        assert_eq!(buffer[(0, 0)].bg, Color::Reset);
+    }
+}
