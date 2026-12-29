@@ -289,6 +289,12 @@ pub fn validate(action: &str, args: &Value) -> Result<()> {
             ensure!(value.is_string(), "{field} must be text.");
         }
     }
+    if let Some(value) = object.get("window_id") {
+        ensure!(
+            value.as_str().is_some_and(|id| !id.is_empty()),
+            "Choose a tab."
+        );
+    }
     Ok(())
 }
 
@@ -346,12 +352,8 @@ impl Workspace {
         if matches!(action, Action::Confirm) {
             let pending = self
                 .pending
-                .take()
+                .take_if(|pending| args["id"].as_u64() == Some(pending.id))
                 .context("That question is no longer available.")?;
-            ensure!(
-                args["id"].as_u64() == Some(pending.id),
-                "That question is no longer available."
-            );
             ensure!(
                 request["epoch"].as_u64() == Some(pending.target.epoch)
                     && pending.valid(model, endpoint),

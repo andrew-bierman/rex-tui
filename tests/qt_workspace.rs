@@ -376,6 +376,61 @@ fn registry_schemas_and_validation_are_narrow_and_unknown_requests_fail() {
         .is_err()
     );
     assert!(workspace::validate("pane.split", &json!({"direction":"sideways"})).is_err());
+    assert!(workspace::validate("pane.move_to_tab", &json!({"window_id":""})).is_err());
+    assert!(workspace::validate("pane.move_to_tab", &json!({"window_id":"w2"})).is_ok());
+}
+
+#[test]
+fn stale_confirmation_ids_leave_the_current_question_intact() {
+    let model = fixture();
+    let mut workspace = Workspace::default();
+    execute(&mut workspace, &model, &request("pane.close", json!({})));
+    let id = workspace.state(&model)["id"].clone();
+    let stale = json!({"id": id.as_u64().unwrap() + 1});
+
+    let rejected = workspace
+        .handle(
+            &model,
+            &mut Settings::default(),
+            "unix:///private",
+            &request("confirm.accept", stale.clone()),
+        )
+        .err()
+        .expect("stale confirmation must be rejected");
+    assert!(rejected.to_string().contains("no longer available"));
+    assert_eq!(workspace.state(&model)["id"], id);
+
+    assert!(
+        execute(
+            &mut workspace,
+            &model,
+            &request("confirm.cancel", stale.clone())
+        )
+        .commands
+        .is_empty()
+    );
+    assert_eq!(workspace.state(&model)["id"], id);
+
+    let accepted = requests(
+        execute(
+            &mut workspace,
+            &model,
+            &request("confirm.accept", json!({"id": id})),
+        )
+        .commands,
+    );
+    assert_eq!(accepted[0].0, "block.close");
+    assert!(workspace.state(&model).is_null());
+    assert!(
+        workspace
+            .handle(
+                &model,
+                &mut Settings::default(),
+                "unix:///private",
+                &request("confirm.accept", json!({"id": id})),
+            )
+            .is_err()
+    );
 }
 
 #[test]
