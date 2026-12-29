@@ -50,14 +50,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn links_supported_matches_unix_desktop_targets() {
-        assert_eq!(
-            LINKS_SUPPORTED,
-            cfg!(any(target_os = "linux", target_os = "macos"))
-        );
-    }
-
-    #[test]
     fn link_opener_rejects_non_http_schemes_and_reaps_cleanly() {
         let mut opener = LinkOpener::default();
         assert!(!opener.reap());

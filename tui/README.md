@@ -114,7 +114,7 @@ session automation.
 | Ctrl+Shift+Arrow | Move a divider next to the focused pane |
 | F10 | Exit while leaving server sessions running |
 | Alt+PageUp / Alt+PageDown | Scroll the active pane back or forward |
-| Alt+o | Choose a visible web link in the active pane on Linux |
+| Alt+o | Choose a visible web link in the active pane on Linux and macOS |
 | Alt+End | Return the active pane to live output |
 | Alt+/ | Find text in the active pane and its scrollback |
 
@@ -374,7 +374,7 @@ live output without sending a key to the program in the pane. Plain **End**
 remains available to that program. Remap these shortcuts with `scroll_up`,
 `scroll_down`, and `jump_to_live_output` in `[keys]`.
 
-On Linux, **Alt+o** shows the destinations of visible HTTP and HTTPS links,
+On Linux and macOS, **Alt+o** shows the destinations of visible HTTP and HTTPS links,
 including labeled links from terminal programs. Use **Up** or **Down** and
 press **Enter** to open a destination with your desktop's browser.
 With pane mouse capture enabled, **Ctrl+click** an underlined link to open it
