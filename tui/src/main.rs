@@ -2,6 +2,7 @@ mod attention;
 mod attention_notifications;
 mod cli;
 mod close;
+mod copy_mode;
 mod input_prompt;
 mod mouse;
 mod pane_links;
