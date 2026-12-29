@@ -149,3 +149,110 @@ impl SnapshotBuffer {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENVELOPE: &[u8] = b"GHOSTSNP\x01\x00";
+
+    fn terminal_snapshot(input: &[u8]) -> Vec<u8> {
+        let mut terminal = Terminal::new(ghostty_vt::TerminalOptions {
+            cols: 20,
+            rows: 3,
+            ..Default::default()
+        })
+        .unwrap();
+        terminal.vt_write(input);
+        snapshot::encode(&terminal).unwrap().to_vec()
+    }
+
+    fn record(tag: u16, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&tag.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    #[test]
+    fn rejects_bad_envelope_magic_before_record_parsing() {
+        let mut bytes = b"BADMAGIC!\0".to_vec();
+        bytes.extend_from_slice(&record(6, &[0]));
+        let mut buffer = SnapshotBuffer::default();
+        let error = buffer.push(&bytes).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("unsupported Ghostty snapshot envelope"),
+            "unexpected error: {error:#}"
+        );
+    }
+
+    #[test]
+    fn accepts_valid_snapshot_delivered_one_byte_at_a_time() {
+        let bytes = terminal_snapshot(b"hello");
+        let mut buffer = SnapshotBuffer::default();
+        for (index, byte) in bytes.iter().enumerate() {
+            let result = buffer.push(&[*byte]).unwrap();
+            if index + 1 == bytes.len() {
+                let (terminal, tail) = result.expect("final byte completes the snapshot");
+                assert!(tail.is_empty());
+                assert_eq!(terminal.cursor_x().unwrap(), 5);
+            } else {
+                assert!(result.is_none(), "snapshot completed at byte {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_record_length_beyond_buffer_limit_without_panicking() {
+        let mut bytes = ENVELOPE.to_vec();
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&(256u32 * 1024 * 1024).to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
+        let mut buffer = SnapshotBuffer::default();
+        let error = buffer.push(&bytes).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("snapshot record exceeds limit"),
+            "unexpected error: {error:#}"
+        );
+    }
+
+    #[test]
+    fn preserves_trailing_bytes_and_accepts_a_following_push() {
+        let snapshot = terminal_snapshot(b"tail");
+        let tail = b"trailing bytes";
+        let mut bytes = snapshot;
+        bytes.extend_from_slice(tail);
+        let mut buffer = SnapshotBuffer::default();
+        let (terminal, returned) = buffer.push(&bytes).unwrap().expect("complete snapshot");
+        assert_eq!(terminal.cursor_x().unwrap(), 4);
+        assert_eq!(returned, tail);
+        assert!(buffer.bytes.is_empty());
+        assert!(buffer.push(b"next").unwrap().is_none());
+    }
+
+    #[test]
+    fn surfaces_malformed_finish_record_boundary_as_an_error() {
+        let mut bytes = terminal_snapshot(b"ok");
+        let mut offset = ENVELOPE.len();
+        let finish = loop {
+            let tag = u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap());
+            let len =
+                u32::from_le_bytes(bytes[offset + 2..offset + 6].try_into().unwrap()) as usize;
+            if tag == 6 {
+                break offset;
+            }
+            offset += 10 + len;
+        };
+        let declared = u32::from_le_bytes(bytes[finish + 2..finish + 6].try_into().unwrap());
+        bytes[finish + 2..finish + 6].copy_from_slice(&(declared + 4).to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
+        let mut buffer = SnapshotBuffer::default();
+        let error = buffer.push(&bytes).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("snapshot record decoding"),
+            "unexpected error: {error:#}"
+        );
+    }
+}
