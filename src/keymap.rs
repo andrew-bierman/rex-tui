@@ -253,15 +253,32 @@ impl Chord {
         let mut modifiers = Modifiers::default();
         if !mods.is_empty() {
             for modifier in mods.split('+') {
-                let modifier = modifier.trim().to_ascii_lowercase();
-                let enabled = match modifier.as_str() {
-                    "ctrl" | "control" => &mut modifiers.ctrl,
-                    "alt" | "opt" | "option" => &mut modifiers.alt,
-                    "shift" => &mut modifiers.shift,
-                    "cmd" | "command" | "super" | "meta" | "win" => &mut modifiers.logo,
-                    _ => bail!("unknown modifier {modifier:?}"),
-                };
-                ensure!(!*enabled, "duplicate modifier {modifier:?}");
+                let raw = modifier.trim();
+                let enabled =
+                    if raw.eq_ignore_ascii_case("ctrl") || raw.eq_ignore_ascii_case("control") {
+                        &mut modifiers.ctrl
+                    } else if raw.eq_ignore_ascii_case("alt")
+                        || raw.eq_ignore_ascii_case("opt")
+                        || raw.eq_ignore_ascii_case("option")
+                    {
+                        &mut modifiers.alt
+                    } else if raw.eq_ignore_ascii_case("shift") {
+                        &mut modifiers.shift
+                    } else if raw.eq_ignore_ascii_case("cmd")
+                        || raw.eq_ignore_ascii_case("command")
+                        || raw.eq_ignore_ascii_case("super")
+                        || raw.eq_ignore_ascii_case("meta")
+                        || raw.eq_ignore_ascii_case("win")
+                    {
+                        &mut modifiers.logo
+                    } else {
+                        bail!("unknown modifier {:?}", raw.to_ascii_lowercase());
+                    };
+                ensure!(
+                    !*enabled,
+                    "duplicate modifier {:?}",
+                    raw.to_ascii_lowercase()
+                );
                 *enabled = true;
             }
         }
@@ -278,6 +295,13 @@ impl Chord {
             )
         } else if let Some(name) = NAMED.iter().copied().find(|n| n.eq_ignore_ascii_case(key)) {
             Key::Named(name)
+        } else if key.len() == 1 {
+            let c = char::from(key.as_bytes()[0]).to_ascii_lowercase();
+            if !c.is_control() && !c.is_whitespace() && c != '>' {
+                Key::Character(c)
+            } else {
+                bail!("unknown key {key:?}");
+            }
         } else {
             let lower = key.to_lowercase();
             let mut chars = lower.chars();
@@ -292,7 +316,7 @@ impl Chord {
     }
 
     pub fn spelling(&self) -> String {
-        let mut parts = Vec::new();
+        let mut out = String::with_capacity(24);
         for (enabled, name) in [
             (self.modifiers.ctrl, "ctrl"),
             (self.modifiers.alt, "alt"),
@@ -300,15 +324,20 @@ impl Chord {
             (self.modifiers.logo, "cmd"),
         ] {
             if enabled {
-                parts.push(name.to_owned());
+                out.push_str(name);
+                out.push('+');
             }
         }
-        parts.push(match self.key {
-            Key::Character(c) => c.to_string(),
-            Key::Named(name) => name.into(),
-            Key::Physical(code) => format!("[{code}]"),
-        });
-        parts.join("+")
+        match self.key {
+            Key::Character(c) => out.push(c),
+            Key::Named(name) => out.push_str(name),
+            Key::Physical(code) => {
+                out.push('[');
+                out.push_str(code);
+                out.push(']');
+            }
+        }
+        out
     }
 
     pub fn keycaps(&self) -> Vec<String> {
@@ -317,7 +346,7 @@ impl Chord {
 
     /// [`Self::keycaps`] with a Mac's own names for two of the keys (`command`), or a PC's.
     pub fn keycaps_on(&self, command: bool) -> Vec<String> {
-        let mut caps = Vec::new();
+        let mut caps = Vec::with_capacity(5);
         for (enabled, label) in [
             (self.modifiers.ctrl, "Ctrl"),
             (self.modifiers.alt, if command { "Option" } else { "Alt" }),
@@ -330,6 +359,11 @@ impl Chord {
         }
         caps.push(match self.key {
             Key::Character('+') => "Plus".into(),
+            Key::Character(c) if c.is_ascii() => {
+                let mut s = String::with_capacity(1);
+                s.push(c.to_ascii_uppercase());
+                s
+            }
             Key::Character(c) => c.to_uppercase().to_string(),
             Key::Physical(code) => code.into(),
             Key::Named("pageup") => "PageUp".into(),
@@ -341,6 +375,53 @@ impl Chord {
             }
         });
         caps
+    }
+
+    /// Append space-separated keycap labels into `out` without intermediate allocations.
+    pub fn write_label_on(&self, out: &mut String, command: bool) {
+        let mut first = true;
+        for (enabled, label) in [
+            (self.modifiers.ctrl, "Ctrl"),
+            (self.modifiers.alt, if command { "Option" } else { "Alt" }),
+            (self.modifiers.shift, "Shift"),
+            (self.modifiers.logo, if command { "Cmd" } else { "Super" }),
+        ] {
+            if enabled {
+                if !first {
+                    out.push(' ');
+                }
+                out.push_str(label);
+                first = false;
+            }
+        }
+        if !first {
+            out.push(' ');
+        }
+        match self.key {
+            Key::Character('+') => out.push_str("Plus"),
+            Key::Character(c) if c.is_ascii() => out.push(c.to_ascii_uppercase()),
+            Key::Character(c) => {
+                for upper in c.to_uppercase() {
+                    out.push(upper);
+                }
+            }
+            Key::Physical(code) => out.push_str(code),
+            Key::Named("pageup") => out.push_str("PageUp"),
+            Key::Named("pagedown") => out.push_str("PageDown"),
+            Key::Named(name) => {
+                if let Some(&head) = name.as_bytes().first() {
+                    out.push(char::from(head.to_ascii_uppercase()));
+                    out.push_str(&name[1..]);
+                }
+            }
+        }
+    }
+
+    /// Space-separated keycap label for this chord on the current platform.
+    pub fn label(&self) -> String {
+        let mut out = String::with_capacity(24);
+        self.write_label_on(&mut out, command_key());
+        out
     }
 }
 
@@ -360,16 +441,33 @@ pub fn parse_keys(keys: &[String]) -> Result<Vec<Chord>> {
     keys.iter().map(|key| Chord::parse(key)).collect()
 }
 
+/// Format an already-parsed chord sequence without re-parsing wire strings.
+pub fn display_chords(chords: &[Chord]) -> String {
+    let command = command_key();
+    let mut out = String::with_capacity(chords.len() * 16);
+    for (index, chord) in chords.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        chord.write_label_on(&mut out, command);
+    }
+    out
+}
+
 /// Unknown server spellings stay visible, but are never usable as match keys.
 pub fn display(keys: &[String]) -> String {
-    keys.iter()
-        .map(|key| {
-            Chord::parse(key)
-                .map(|chord| chord.keycaps().join(" "))
-                .unwrap_or_else(|_| key.clone())
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+    let command = command_key();
+    let mut out = String::with_capacity(keys.len() * 16);
+    for (index, key) in keys.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        match Chord::parse(key) {
+            Ok(chord) => chord.write_label_on(&mut out, command),
+            Err(_) => out.push_str(key),
+        }
+    }
+    out
 }
 
 /// Whether this client's own shortcuts are on the Command key, as a Mac's are. Off until
@@ -449,7 +547,7 @@ pub fn defaults_on(command: bool) -> KeymapDefault {
         Some(mac) if command => canonical(mac.to_owned()),
         _ => canonical(control.replacen("mod", primary, 1)),
     };
-    let mut bindings = Vec::new();
+    let mut bindings = Vec::with_capacity(ACTIONS.len() + 16);
     for &(control, mac, action) in ACTIONS {
         bindings.push(Binding::new([keys(control, mac)], action));
     }
@@ -873,6 +971,25 @@ mod tests {
         let keys = vec!["ctrl+b".into(), "ctrl+FutureKey".into()];
         assert!(parse_keys(&keys).is_err());
         assert_eq!(display(&keys), "Ctrl B, ctrl+FutureKey");
+    }
+
+    #[test]
+    fn display_chords_and_label_match_keycaps_for_ascii_and_unicode() {
+        for keys in [
+            vec!["ctrl+shift+t".into()],
+            vec!["ctrl+b".into(), "c".into()],
+            vec!["ctrl+[KeyT]".into()],
+            vec!["shift+pageup".into(), "alt+pagedown".into()],
+            vec!["ctrl++".into()],
+            vec!["meta+é".into()],
+            vec!["escape".into()],
+        ] {
+            let chords = parse_keys(&keys).unwrap();
+            assert_eq!(display_chords(&chords), display(&keys));
+            for chord in &chords {
+                assert_eq!(chord.label(), chord.keycaps().join(" "));
+            }
+        }
     }
 
     fn local(value: Value) -> Resolved {

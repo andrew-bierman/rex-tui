@@ -1,11 +1,12 @@
 use anyhow::{Result, bail, ensure};
 use rex_rune::{
     connection::{HostModel, keymap::Declaration},
-    keymap::{self, Chord, Key, Resolved},
+    keymap::{self, Chord, Key, Modifiers, Resolved},
     settings::Settings,
 };
 use rexrs::api::client::{InspectResponseAction, Keymap};
 use serde_json::{Value, json};
+use std::{collections::HashMap, sync::OnceLock};
 
 #[derive(Clone, Copy)]
 enum Arguments {
@@ -514,25 +515,43 @@ const ACTIONS: &[Spec] = &[
 ];
 
 fn schema(arguments: Arguments) -> Option<Value> {
+    static ACTIVITY: OnceLock<Value> = OnceLock::new();
+    static TAB_INDEX: OnceLock<Value> = OnceLock::new();
+    static SESSION: OnceLock<Value> = OnceLock::new();
+    static FIND: OnceLock<Value> = OnceLock::new();
+    static MODE: OnceLock<Value> = OnceLock::new();
+    static LINES: OnceLock<Value> = OnceLock::new();
     match arguments {
         Arguments::Activity => Some(
-            json!({"type":"object","properties":{"view":{"enum":["priority","session"]}},"additionalProperties":false}),
+            ACTIVITY
+                .get_or_init(|| json!({"type":"object","properties":{"view":{"enum":["priority","session"]}},"additionalProperties":false}))
+                .clone(),
         ),
         Arguments::TabIndex => Some(
-            json!({"type":"object","properties":{"index":{"type":"integer","minimum":-1}},"required":["index"],"additionalProperties":false}),
+            TAB_INDEX
+                .get_or_init(|| json!({"type":"object","properties":{"index":{"type":"integer","minimum":-1}},"required":["index"],"additionalProperties":false}))
+                .clone(),
         ),
         Arguments::Session => Some(
-            json!({"type":"object","properties":{"session_id":{"type":"string","minLength":1},"window_id":{"type":"string","minLength":1}},"required":["session_id"],"additionalProperties":false}),
+            SESSION
+                .get_or_init(|| json!({"type":"object","properties":{"session_id":{"type":"string","minLength":1},"window_id":{"type":"string","minLength":1}},"required":["session_id"],"additionalProperties":false}))
+                .clone(),
         ),
         Arguments::None => None,
         Arguments::Find => Some(
-            json!({"type":"object","properties":{"when":{"enum":["searching"]}},"additionalProperties":false}),
+            FIND
+                .get_or_init(|| json!({"type":"object","properties":{"when":{"enum":["searching"]}},"additionalProperties":false}))
+                .clone(),
         ),
         Arguments::Mode => Some(
-            json!({"type":"object","properties":{"name":{"type":"string"},"once":{"type":"boolean"}},"required":["name"],"additionalProperties":false}),
+            MODE
+                .get_or_init(|| json!({"type":"object","properties":{"name":{"type":"string"},"once":{"type":"boolean"}},"required":["name"],"additionalProperties":false}))
+                .clone(),
         ),
         Arguments::Lines => Some(
-            json!({"type":"object","properties":{"lines":{"type":"integer"}},"required":["lines"],"additionalProperties":false}),
+            LINES
+                .get_or_init(|| json!({"type":"object","properties":{"lines":{"type":"integer"}},"required":["lines"],"additionalProperties":false}))
+                .clone(),
         ),
     }
 }
@@ -700,12 +719,13 @@ fn local_map(settings: &Settings) -> Resolved {
 }
 
 fn chord_value(chord: &Chord) -> Value {
-    let (kind, key) = match chord.key {
-        Key::Character(c) => ("character", c.to_string()),
-        Key::Named(name) => ("named", name.into()),
-        Key::Physical(name) => ("physical", name.into()),
+    let mut char_buf = [0u8; 4];
+    let (kind, key): (&str, &str) = match chord.key {
+        Key::Character(c) => ("character", c.encode_utf8(&mut char_buf)),
+        Key::Named(name) => ("named", name),
+        Key::Physical(name) => ("physical", name),
     };
-    json!({"kind":kind,"key":key,"label":chord.keycaps().join(" "),"ctrl":chord.modifiers.ctrl,"alt":chord.modifiers.alt,
+    json!({"kind":kind,"key":key,"label":chord.label(),"ctrl":chord.modifiers.ctrl,"alt":chord.modifiers.alt,
         "shift":chord.modifiers.shift,"super":chord.modifiers.logo})
 }
 
@@ -723,61 +743,89 @@ pub fn state(model: &HostModel, settings: &Settings, generation: u64) -> Value {
         }
     };
     let terminal = model.focused().and_then(|id| model.terminals.get(id));
-    let frame = terminal.and_then(|connection| {
-        connection
-            .model
-            .lock()
-            .expect("terminal model")
+    let (has_frame, active_search) = terminal.map_or((false, false), |connection| {
+        let guard = connection.model.lock().expect("terminal model");
+        let has_frame = guard.frame.is_some();
+        let active_search = guard
             .frame
-            .clone()
+            .as_ref()
+            .and_then(|frame| frame.search.as_ref())
+            .is_some_and(|search| search.total > 0);
+        (has_frame, active_search)
     });
-    let active_search = frame
-        .as_ref()
-        .and_then(|frame| frame.search.as_ref())
-        .is_some_and(|search| search.total > 0);
+    let mut binding_hints = Vec::with_capacity(map.bindings.len());
+    let mut first_hint: HashMap<&str, usize> = HashMap::with_capacity(map.bindings.len());
+    for (index, b) in map.bindings.iter().enumerate() {
+        let display = b
+            .chords
+            .as_deref()
+            .map_or_else(|| keymap::display(&b.binding.keys), keymap::display_chords);
+        if b.binding.mode.is_none() {
+            first_hint.entry(b.binding.action.as_str()).or_insert(index);
+        }
+        binding_hints.push(display);
+    }
     let hint = |id: &str| {
-        map.bindings
-            .iter()
-            .find(|b| b.binding.action == id && b.binding.mode.is_none())
-            .map(|b| keymap::display(&b.binding.keys))
-            .unwrap_or_default()
+        first_hint
+            .get(id)
+            .map_or("", |&index| binding_hints[index].as_str())
     };
-    let actions = ACTIONS.iter().map(|spec| {
-        json!({"id":spec.id,"title":spec.title,"category":spec.category,"kind":"client",
+    let server_action_count = snapshot.map_or(0, |s| s.reply.actions.len());
+    let mut actions =
+        Vec::with_capacity(ACTIONS.len() + crate::workspace::ACTIONS.len() + server_action_count);
+    for spec in ACTIONS {
+        actions.push(json!({"id":spec.id,"title":spec.title,"category":spec.category,"kind":"client",
             "hint":hint(spec.id),"global":matches!(spec.id,"client.palette.toggle"|"client.settings") || matches!(spec.arguments, Arguments::Find),
             "context":if matches!(spec.arguments, Arguments::Find) { "search" } else { "" },"args":schema(spec.arguments),"repeats":spec.repeats,
             "enabled":if matches!(spec.id, "client.find.next" | "client.find.previous") { active_search }
                 else if spec.id == "pane.reconnect" { terminal.is_some() }
-                else if spec.category == "Terminal" { frame.is_some() && (spec.offline || model.connected) }
+                else if spec.category == "Terminal" { has_frame && (spec.offline || model.connected) }
                 else { spec.offline || model.connected },
-            "remote":match spec.remote { Remote::Never => "never", Remote::View { .. } => "view" }})
-    }).chain(crate::workspace::ACTIONS.iter().map(|(id,title,category)| {
-        let available = match *id {
+            "remote":match spec.remote { Remote::Never => "never", Remote::View { .. } => "view" }}));
+    }
+    for &(id, title, category) in crate::workspace::ACTIONS {
+        let available = match id {
             "session.new" => true,
             "session.rename" | "session.close" | "client.tab.new" => model.selected.is_some(),
             "pane.move_to_new_tab" => false,
             id if id.starts_with("pane.") => terminal.is_some(),
             _ => model.window().is_some(),
         };
-        json!({"id":id,"title":title,"category":category,"kind":"client","handler":"workspace","hint":hint(id),
-            "args":crate::workspace::schema(id),"enabled":(model.connected || *id == "client.tab.mute") && available,"remote": match remote(id) { Remote::Never => "never", Remote::View { .. } => "view" },
-            "repeats":matches!(*id,"pane.focus"|"pane.focus_next"|"pane.focus_previous"|"pane.resize")})
-    })).chain(snapshot.into_iter().flat_map(|s| s.reply.actions.iter()).filter(|a| a.kind.as_deref() != Some("client"))
-        .map(|a| json!({"id":a.name,"title":a.title.as_deref().unwrap_or(&a.name),"category":a.category.as_deref().unwrap_or("Server"),
-            "kind":"server","hint":hint(&a.name),"args":a.args,"repeats":a.repeats.unwrap_or(false),"enabled":model.connected,"remote":"never"}))).collect::<Vec<_>>();
-    let mut bindings = map
-        .bindings
-        .iter()
-        .map(|b| {
-            let mut binding = serde_json::to_value(&b.binding).expect("binding JSON");
-            binding["hint"] = json!(keymap::display(&b.binding.keys));
-            binding["chords"] = b.chords.as_ref().map_or(Value::Null, |chords| {
-                Value::Array(chords.iter().map(chord_value).collect())
-            });
-            binding
-        })
-        .collect::<Vec<_>>();
+        actions.push(json!({"id":id,"title":title,"category":category,"kind":"client","handler":"workspace","hint":hint(id),
+            "args":crate::workspace::schema(id),"enabled":(model.connected || id == "client.tab.mute") && available,"remote": match remote(id) { Remote::Never => "never", Remote::View { .. } => "view" },
+            "repeats":matches!(id,"pane.focus"|"pane.focus_next"|"pane.focus_previous"|"pane.resize")}));
+    }
     if let Some(snapshot) = snapshot {
+        for a in snapshot
+            .reply
+            .actions
+            .iter()
+            .filter(|a| a.kind.as_deref() != Some("client"))
+        {
+            actions.push(json!({"id":a.name,"title":a.title.as_deref().unwrap_or(&a.name),"category":a.category.as_deref().unwrap_or("Server"),
+                "kind":"server","hint":hint(&a.name),"args":a.args,"repeats":a.repeats.unwrap_or(false),"enabled":model.connected,"remote":"never"}));
+        }
+    }
+    let mut bindings = Vec::with_capacity(map.bindings.len());
+    for (b, display) in map.bindings.iter().zip(binding_hints) {
+        let mut binding = serde_json::to_value(&b.binding).expect("binding JSON");
+        binding["hint"] = Value::String(display);
+        binding["chords"] = b.chords.as_ref().map_or(Value::Null, |chords| {
+            Value::Array(chords.iter().map(chord_value).collect())
+        });
+        bindings.push(binding);
+    }
+    if let Some(snapshot) = snapshot {
+        const ESCAPE: Chord = Chord {
+            modifiers: Modifiers {
+                ctrl: false,
+                alt: false,
+                shift: false,
+                logo: false,
+            },
+            key: Key::Named("escape"),
+        };
+        let escape_value = (!snapshot.reply.modes.is_empty()).then(|| chord_value(&ESCAPE));
         for mode in &snapshot.reply.modes {
             for keys in mode.blocked.iter().flatten() {
                 if let Ok(chords) = keymap::parse_keys(keys) {
@@ -787,8 +835,7 @@ pub fn state(model: &HostModel, settings: &Settings, generation: u64) -> Value {
                     );
                 }
             }
-            let escape = Chord::parse("escape").expect("named Escape chord");
-            bindings.push(json!({"action":"client.mode.exit","mode":mode.name,"keys":["escape"],"chords":[chord_value(&escape)]}));
+            bindings.push(json!({"action":"client.mode.exit","mode":mode.name,"keys":["escape"],"chords":[escape_value.clone().expect("non-empty modes")]}));
         }
     }
     json!({"generation":generation,"revision":model.keymap_revision,"actions":actions,"bindings":bindings,
@@ -851,4 +898,54 @@ pub fn record(
         _ => bail!("unknown shortcut operation"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rex_rune::connection::keymap::Snapshot;
+    use rexrs::api::client::{Binding, KeymapResponse};
+    use std::sync::Arc;
+
+    #[test]
+    fn state_indexes_first_non_mode_hint_and_preserves_unknown_wire_spellings() {
+        let reply = KeymapResponse {
+            bindings: vec![
+                Binding::new(["left"], "client.settings").mode("resize"),
+                Binding::new(["ctrl+k"], "client.settings"),
+                Binding::new(["ctrl+,"], "client.settings"),
+                Binding::new(["ctrl+FutureKey"], "client.palette.toggle"),
+            ],
+            ..Default::default()
+        };
+        let model = HostModel {
+            connected: true,
+            keymap: Some(Arc::new(Snapshot {
+                generation: 3,
+                resolved: Resolved::from_server(&reply, &Default::default()),
+                reply,
+            })),
+            ..Default::default()
+        };
+        let value = state(&model, &Settings::default(), 3);
+        let action_hint = |id: &str| {
+            value["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["id"] == id)
+                .unwrap()["hint"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(action_hint("client.settings"), "Ctrl K");
+        assert_eq!(action_hint("client.palette.toggle"), "ctrl+FutureKey");
+        let bindings = value["bindings"].as_array().unwrap();
+        assert_eq!(bindings[0]["hint"], "Left");
+        assert_eq!(bindings[1]["hint"], "Ctrl K");
+        assert_eq!(bindings[1]["chords"][0]["label"], "Ctrl K");
+        assert_eq!(bindings[3]["hint"], "ctrl+FutureKey");
+        assert!(bindings[3]["chords"].is_null());
+    }
 }

@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-const NETWORK_RETRY_DELAYS_SECS: [u64; 2] = [2, 5];
+const NETWORK_RETRY_DELAYS_SECS: [u64; 3] = [2, 5, 10];
 
 /// Pinned Ghostty source, parsed from `GHOSTTY.lock`.
 struct Lock {
@@ -577,15 +577,21 @@ fn run_zig_build(make_command: impl Fn() -> Command) {
 fn is_transient_zig_fetch_error(stderr: &str) -> bool {
     const PATTERNS: &[&str] = &[
         "unable to discover remote git server capabilities",
+        "unable to unpack git files",
         "unable to connect to server",
         "ProtocolError",
         "ConnectionResetByPeer",
         "ConnectionRefused",
         "ConnectionTimedOut",
+        "ConnectionAborted",
         "TemporaryNameServerFailure",
         "NameServerFailure",
         "HttpConnectionClosing",
         "UnexpectedEndOfStream",
+        "UnexpectedEof",
+        "EndOfStream",
+        "ReadFailed",
+        "BrokenPipe",
         "TlsInitializationFailed",
         "NetworkUnreachable",
         "TimedOut",
