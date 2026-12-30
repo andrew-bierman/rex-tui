@@ -417,6 +417,12 @@ mouse_actions = true
 ```
 
 Click inside a pane to focus it for typing. Dragging leaves focus alone.
+Right-click a tab in the tab strip for **Rename tab**, **Move tab left** or
+**right**, **Mute or unmute tab**, **Close other tabs** and **Close tab**;
+closing asks first. Right-clicking another tab opens it, then its menu. Drag the
+border between two panes to resize them: a line shows where the divider will go,
+and it moves when you release.
+
 Right-click inside a pane for **Focus pane**, **Copy selection**, **Split
 right**, or **Split down**. Copy is available when you have selected text in
 that pane. Focus the pane before splitting it. Click outside the menu or
