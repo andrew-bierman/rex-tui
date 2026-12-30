@@ -57,6 +57,8 @@ gethostname = "1"
 # Embedded desktop notification icon; no installed icon theme is required.
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 log = "0.4"
+# Substring search for the Rex APC introducer, so terminal output is scanned in bulk.
+memchr = "2"
 rexrs = { git = "https://github.com/a10y/rexrs", rev = "780be3f9f0455c758273e57199af30bdaa145cf1", default-features = false, features = ["tokio"] }
 # Rune is pre-1.0 and pinned to a `dev` revision.
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "d70929a4dae263d16d2e8088e7bfe53f58f619ad", optional = true }
