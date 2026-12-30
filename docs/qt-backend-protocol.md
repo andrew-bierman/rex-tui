@@ -163,3 +163,23 @@ State includes a stable `preferences` projection of the public Settings values, 
 State `activity` contains cached public core reports across saved hosts, coverage flags and the locally persisted `priority`/`session` view. Rows retain host/connection epoch/activity epoch/session/window/pane identity; local completion/bell receipts clear only when the tab is seen, and reconnects discard old receipts. Disconnected, muted and idle rows do not enter the Activity list; the full projection also supplies tab/header/sidebar program glyphs and session words. Core status sweep and monotonic/report-qualified ages remain authoritative; the frontend does not attach unopened sessions or poll each terminal.
 
 The `activity` operation accepts `refresh` or a strict view change, under the active host/epoch guard. Activation navigates through the existing captured host/session/window path. Snapshot labels and all reported messages render as plain text. Program name mapping follows the MIT Rune frontend policy; Qt uses licensed bundled Nerd Font family glyphs and does not bundle Superlogical artwork. These presentation maps do not form a second terminal or connection engine.
+
+## Desktop activity delivery
+
+Each coherent `state` publication carries `activity.rows` with its one-shot
+`news`/`newsState` decision, captured host/session/window/connection epoch and
+activity epoch, and local seen/mute eligibility. The native frontend consumes
+this once as it reads the publication, independently of QML rendering and clock
+wakes. `preferences.notifications` contains the shared notification switches,
+including an explicit false `play_sounds` default. Service health and tests are
+local Qt controls and expose no remote operation.
+
+`programNotices` drains the public core's OSC notice queue exactly once. Each
+event has a unique publication event number, captured connection/activity epochs,
+title/body and a destination key. Current cached activity rows map its block to a
+tab. `notificationSessions` supplies session-only targets when a cached tab is
+not available; no additional terminal query is made. Stale epochs and removed
+sessions are discarded. Connection boundaries clear queued notices and bells,
+so the next connection cannot adopt old effects. Notification actions validate
+the still-retained captured destination and use the existing closed host
+navigation operation; activation of the native window remains best effort.
