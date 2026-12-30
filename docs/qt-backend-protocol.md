@@ -157,3 +157,31 @@ The adapter owns frontend selection, JSON framing, publication pacing and stale-
 ## Preferences
 
 State includes a stable `preferences` projection of the public Settings values, with `_defaults`, `_themes` and resolved `_appearance` metadata. `preferences` requests carry a closed editable `patch` and a frontend `request_id`. The backend merges against its latest authoritative profile, validates and atomically saves it, then publishes state before `preferences_saved` with the same ID. Errors use scope `preferences` and the request ID; a canceled/reopened dialog ignores an older acknowledgement. Hosts, navigation, shortcut overrides and consent are outside this patch. Qt rendering preferences are local; terminal theme requests use `HostCommand::Theme` and retain the core ownership rules. Terminal text and output colours remain server-owned.
+
+## Server settings and pairing
+
+The `server` state is a projection of the core's cached `HostModel.server_info`.
+Connection status labels retained facts as last reported while disconnected.
+Durations use the public bounded elapsed-time helper and update once per minute
+only while the server page is open. Listener addresses strip URL credentials,
+queries and fragments; account and authentication URLs are never projected.
+
+All server operations require the current host and epoch. `server_read` declares
+public `Identify` interest; it does not attach, create or start anything.
+`server_prepare_stop` and `server_prepare_setup` require a positive `request_id`
+and return `server.confirmation` with the captured target and exact command.
+`server_cancel` discards it. `server_confirm` consumes the matching confirmation
+before dispatch; stale or repeated confirmation cannot dispatch again. Stop uses
+public `StopServer` and is available for connected Unix and SSH hosts. Setup is
+available only following the core's missing-SSH-server report and invokes public
+`ssh::setup::start_personal` once on a worker. Results remain scoped to the original
+host and epoch. Neither success nor failure reconnects or retries automatically;
+Connect and review of a suggested endpoint remain explicit person actions.
+
+`server_pair` computes a QR matrix locally from the sanitized reported HTTPS
+address, without a host command. `server_pair_close` clears it. Host, epoch,
+report or connection changes clear a displayed code, including loss of the
+backend child. `server_copy` accepts only an exact sanitized address still present
+in the displayed listener or pairing state. `server_page_open` and
+`server_page_close` control the page-local duration clock. These operations are
+local frontend capabilities and are never offered to remote requesters.
