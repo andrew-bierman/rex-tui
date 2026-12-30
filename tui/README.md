@@ -117,6 +117,8 @@ session automation.
 | Alt+o | Choose a visible web link in the active pane on Linux and macOS |
 | Alt+End | Return the active pane to live output |
 | Alt+/ | Find text in the active pane and its scrollback |
+| Alt+v | Copy mode: select and copy in the active pane with the keyboard |
+| Alt+Shift+PageUp / Alt+Shift+PageDown | Jump to the previous or next shell prompt |
 
 While filtering, use the arrow keys to move through results and Enter to open
 the highlighted row. Press Ctrl+U to clear the query or Esc to restore the
@@ -380,6 +382,20 @@ press **Enter** to open a destination with your desktop's browser.
 With pane mouse capture enabled, **Ctrl+click** an underlined link to open it
 directly. Plain drag still selects text, and **Shift** keeps Foot's native
 selection. Remap the link picker with `open_links` in `[keys]`.
+
+Press **Alt+v** for copy mode, which needs no mouse. A cursor starts where the
+shell's cursor is. Move it with the arrows or **h j k l**; **0** and **$** go to
+the ends of the row, **g** and **G** to the top and bottom of the pane. Moving
+past the top or bottom scrolls, as do **PageUp**, **PageDown**, **Ctrl+U** and
+**Ctrl+D**. Press **v** to select by character or **V** by row, then **y** or
+**Enter** to copy and leave. With nothing selected, **y** copies the cursor's
+row. **Esc** drops the selection, then leaves; **q** or **Alt+v** leave at once.
+New output can move text under the cursor, but a selection stays on the text it
+started on. The terminal must allow OSC 52 clipboard writes.
+
+**Alt+Shift+PageUp** and **Alt+Shift+PageDown** jump between shell prompts, in
+and out of copy mode. This needs a shell that marks its prompts with OSC 133.
+Remap these with `copy_mode`, `previous_prompt` and `next_prompt` in `[keys]`.
 
 Press **Alt+/** to find text in the active pane. Type a query and press
 **Enter**. The footer shows the match count and the pane highlights the

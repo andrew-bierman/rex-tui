@@ -1,5 +1,6 @@
 use crate::{
     attention::{Attention, Status},
+    copy_mode::CopyMode,
     input_prompt::InputPrompt,
     items,
     mouse::{Menu, Target},
@@ -191,6 +192,7 @@ pub struct Screen {
     pub pane_grids: Vec<Grid>,
     pane_area: Rect,
     pub selection: Selection,
+    pub copy_mode: Option<CopyMode>,
     pub pane_menu: Option<Menu>,
     /// A dialog drawn over this screen has the keyboard.
     pub modal: bool,
@@ -222,6 +224,7 @@ impl Default for Screen {
             pane_area: Rect::ZERO,
             selection: Selection::default(),
             pane_menu: None,
+            copy_mode: None,
             modal: false,
             selected: 0,
             filter: None,
@@ -663,8 +666,12 @@ impl Screen {
                 self.settings.chrome,
                 PaneHighlights {
                     active,
-                    selection: self.settings.mouse_selection
-                        && self.selection.highlights(state, pane),
+                    selection: (self.settings.mouse_selection
+                        && self.selection.highlights(state, pane))
+                        || self
+                            .copy_mode
+                            .as_ref()
+                            .is_some_and(|mode| mode.highlights(pane)),
                     search: active
                         && self
                             .prompt
@@ -672,9 +679,7 @@ impl Screen {
                             .is_some_and(InputPrompt::showing_matches),
                 },
             );
-            if (self.settings.mouse_selection || crate::platform::LINKS_SUPPORTED)
-                && let Some(grid) = Grid::new(pane, inner)
-            {
+            if let Some(grid) = Grid::new(pane, inner) {
                 self.pane_grids.push(grid);
             }
             if pane["terminal"]["owner"] == true
@@ -685,6 +690,15 @@ impl Screen {
                 self.pane_sizes
                     .push((text(pane, "pane").to_owned(), inner.width, inner.height));
             }
+        }
+        if let Some(mode) = &self.copy_mode
+            && !self.settings_open
+            && let Some(at) = mode.cursor(&self.pane_grids)
+        {
+            if let Some(cell) = frame.buffer_mut().cell_mut(at) {
+                cell.modifier.toggle(Modifier::REVERSED);
+            }
+            frame.set_cursor_position(at);
         }
         if let Some(prompt) = &self.prompt
             && prompt.is_find()
@@ -727,7 +741,11 @@ impl Screen {
 
     /// Whether something other than the sidebar or a pane has the keyboard.
     fn overlay(&self) -> bool {
-        self.modal || self.settings_open || self.prompt.is_some() || self.pane_menu.is_some()
+        self.modal
+            || self.settings_open
+            || self.prompt.is_some()
+            || self.pane_menu.is_some()
+            || self.copy_mode.is_some()
     }
 
     fn hint(&self, action: Action, label: &'static str) -> Option<Hint> {
@@ -1023,7 +1041,17 @@ impl Screen {
             None
         };
         // An overlay shows its own keys, and these would do nothing.
-        let (mode, mut actions) = if self.overlay() {
+        let (mode, mut actions) = if self.copy_mode.is_some() {
+            (
+                vec![
+                    ("hjkl".into(), "Move"),
+                    ("v/V".into(), "Select"),
+                    ("y".into(), "Copy"),
+                    ("Esc".into(), "Leave"),
+                ],
+                vec![],
+            )
+        } else if self.overlay() {
             (vec![], vec![])
         } else if self.filtering() {
             (

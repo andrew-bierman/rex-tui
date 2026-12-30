@@ -4,6 +4,8 @@
 
 ### Added
 
+- **rex-tui copy mode and prompt jumps (#86).** **Alt+v** selects and copies text in the active pane from the keyboard, by character or by row, into scrollback. **Alt+Shift+PageUp** and **Alt+Shift+PageDown** jump between shell prompts marked with OSC 133.
+
 - **Welcome to Rex** guides new users through appearance, integrations, migration and shortcuts before connecting. Reopen it from Commands. Existing settings skip the tour.
 
 - **Developer settings in Rex Rune (M5.1).** Search for the Rex CLI path, version and SHA-256 in Settings even before the first check. Copy any available value, including the API revision and commit. On supported platforms, Active host socket copies a percent-encoded Unix URI. Developer Mode adds the executable size. Under Executable → Change, choose a trusted absolute path for Developer and Integrations or leave it blank to search PATH, the user bin directory and bundled helpers. The version check disables autostart.

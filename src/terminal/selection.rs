@@ -3,14 +3,15 @@ use anyhow::Result;
 use ghostty_vt::{
     Terminal,
     error::Error,
+    screen::TrackedGridRef,
     selection::{
-        FormatOptions,
+        FormatOptions, Selection,
         gesture::{
             Autoscroll, AutoscrollTickEvent, Behavior, Behaviors, DragEvent, Gesture, PressEvent,
             ReleaseEvent,
         },
     },
-    terminal::{Point, PointCoordinate, ScrollViewport},
+    terminal::{Point, PointCoordinate, PointSpace, ScrollViewport},
 };
 use std::{
     sync::Arc,
@@ -27,6 +28,14 @@ pub enum Phase {
     Move,
     Up,
     Clear,
+    /// Anchor a keyboard selection on the cell `at` and select it; `position` and `geometry`
+    /// are unused here and in `Extend`.
+    Mark,
+    /// Select from the `Mark` anchor to the cell `at`, both included, or every row between
+    /// them when `lines`. The anchor follows its content across scrolls and output.
+    Extend {
+        lines: bool,
+    },
     /// Select everything the terminal holds, scrollback included; `at`, `position` and
     /// `geometry` are unused.
     All,
@@ -50,6 +59,7 @@ pub struct Controller {
     tick: AutoscrollTickEvent,
     pointer: Option<Input>,
     screen: Option<i32>,
+    mark: Option<TrackedGridRef>,
     last_tick: Instant,
     pub revision: u64,
 }
@@ -72,6 +82,7 @@ impl Controller {
             tick,
             pointer: None,
             screen: None,
+            mark: None,
             last_tick: Instant::now(),
             revision: 0,
         })
@@ -90,15 +101,17 @@ impl Controller {
         if self.screen != Some(screen) {
             self.gesture.reset(terminal);
             self.pointer = None;
+            self.mark = None;
             terminal.set_selection(None)?;
             self.screen = Some(screen);
-            if !matches!(input.phase, Phase::Down(_) | Phase::All) {
+            if !matches!(input.phase, Phase::Down(_) | Phase::Mark | Phase::All) {
                 return Ok(());
             }
         }
         if matches!(input.phase, Phase::Clear | Phase::All) {
             self.gesture.reset(terminal);
             self.pointer = None;
+            self.mark = None;
             let all = match input.phase {
                 Phase::All => terminal.select_all()?,
                 _ => None,
@@ -106,10 +119,21 @@ impl Controller {
             terminal.set_selection(all.as_ref())?;
             return Ok(());
         }
+        if matches!(input.phase, Phase::Mark) {
+            self.gesture.reset(terminal);
+            self.pointer = None;
+            let point = Point::Viewport(Self::point(terminal, input)?);
+            self.mark = Some(terminal.track_grid_ref(point)?);
+            return self.extend(terminal, input, false);
+        }
+        if let Phase::Extend { lines } = input.phase {
+            return self.extend(terminal, input, lines);
+        }
         let at = terminal.grid_ref(Point::Viewport(Self::point(terminal, input)?))?;
         match input.phase {
             Phase::Down(clicks) => {
                 self.gesture.reset(terminal);
+                self.mark = None;
                 let behavior = match clicks {
                     0 | 1 => Behavior::Cell,
                     2 => Behavior::Word,
@@ -136,8 +160,38 @@ impl Controller {
                 self.release.apply(&mut self.gesture, terminal, Some(at))?;
                 self.pointer = None;
             }
-            Phase::Clear | Phase::All => unreachable!(),
+            Phase::Clear | Phase::All | Phase::Mark | Phase::Extend { .. } => unreachable!(),
         }
+        Ok(())
+    }
+
+    fn extend(&mut self, terminal: &Terminal, input: Input, lines: bool) -> Result<()> {
+        // No anchor, or its content has left the scrollback: nothing to select.
+        let Some(start) = self
+            .mark
+            .as_ref()
+            .map(|mark| mark.snapshot(terminal))
+            .transpose()?
+        else {
+            return Ok(());
+        };
+        let Some(start) = start else {
+            terminal.set_selection(None)?;
+            return Ok(());
+        };
+        let mut end = terminal.grid_ref(Point::Viewport(Self::point(terminal, input)?))?;
+        let mut start = start;
+        if lines {
+            let screen = |cell| terminal.point_from_grid_ref(cell, PointSpace::Screen);
+            let (Some(mut from), Some(mut to)) = (screen(&start)?, screen(&end)?) else {
+                return Ok(());
+            };
+            let last = terminal.cols()?.saturating_sub(1);
+            (from.x, to.x) = if from.y <= to.y { (0, last) } else { (last, 0) };
+            start = terminal.grid_ref(Point::Screen(from))?;
+            end = terminal.grid_ref(Point::Screen(to))?;
+        }
+        terminal.set_selection(Some(&Selection::new(start, end, false)))?;
         Ok(())
     }
 
@@ -416,5 +470,92 @@ mod scrolling_tests {
         controller.apply(&terminal, event).unwrap();
         assert!(!controller.autoscrolling(&terminal));
         assert!(!controller.tick(&mut terminal).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+
+    fn input(phase: Phase, x: u16, y: u16) -> Input {
+        Input {
+            generation: 0,
+            revision: 1,
+            phase,
+            at: (x, y),
+            position: (0., 0.),
+            geometry: Geometry {
+                columns: 20,
+                cell_width: 8,
+                padding_left: 0,
+                screen_height: 80,
+            },
+        }
+    }
+
+    fn terminal() -> Terminal {
+        let mut terminal = Terminal::new(ghostty_vt::TerminalOptions {
+            cols: 20,
+            rows: 5,
+            ..Default::default()
+        })
+        .unwrap();
+        for n in 0..12 {
+            terminal.vt_write(format!("row{n:02} 世界 end\r\n").as_bytes());
+        }
+        terminal
+    }
+
+    fn selected(terminal: &Terminal) -> Option<String> {
+        text(terminal, &mut Vec::new())
+            .unwrap()
+            .map(|text| text.to_string())
+    }
+
+    #[test]
+    fn a_mark_extends_in_both_directions_and_includes_both_cells() {
+        let terminal = terminal();
+        let mut keyboard = Controller::new().unwrap();
+        keyboard.apply(&terminal, input(Phase::Mark, 2, 1)).unwrap();
+        assert_eq!(selected(&terminal).as_deref(), Some("w"));
+        let extend = Phase::Extend { lines: false };
+        keyboard.apply(&terminal, input(extend, 4, 1)).unwrap();
+        assert_eq!(selected(&terminal).as_deref(), Some("w09"));
+        keyboard.apply(&terminal, input(extend, 0, 1)).unwrap();
+        assert_eq!(selected(&terminal).as_deref(), Some("row"));
+        // A wide character is one selection whichever of its two cells is the end.
+        keyboard.apply(&terminal, input(Phase::Mark, 6, 1)).unwrap();
+        keyboard.apply(&terminal, input(extend, 9, 1)).unwrap();
+        assert_eq!(selected(&terminal).as_deref(), Some("世界"));
+    }
+
+    #[test]
+    fn the_mark_stays_on_its_content_when_the_view_scrolls() {
+        let mut terminal = terminal();
+        let mut keyboard = Controller::new().unwrap();
+        keyboard.apply(&terminal, input(Phase::Mark, 0, 1)).unwrap();
+        terminal.scroll_viewport(ScrollViewport::Delta(-3));
+        keyboard
+            .apply(&terminal, input(Phase::Extend { lines: true }, 3, 1))
+            .unwrap();
+        assert_eq!(
+            selected(&terminal).as_deref(),
+            Some("row06 世界 end\nrow07 世界 end\nrow08 世界 end\nrow09 世界 end")
+        );
+    }
+
+    #[test]
+    fn nothing_extends_without_a_mark() {
+        let terminal = terminal();
+        let mut keyboard = Controller::new().unwrap();
+        let extend = input(Phase::Extend { lines: true }, 3, 1);
+        keyboard.apply(&terminal, extend).unwrap();
+        assert_eq!(selected(&terminal), None);
+        keyboard.apply(&terminal, input(Phase::Mark, 0, 0)).unwrap();
+        keyboard
+            .apply(&terminal, input(Phase::Clear, 0, 0))
+            .unwrap();
+        keyboard.apply(&terminal, extend).unwrap();
+        assert_eq!(selected(&terminal), None);
     }
 }
