@@ -33,6 +33,24 @@ struct Spec {
 
 const ACTIONS: &[Spec] = &[
     Spec {
+        id: "pane.insert_path",
+        title: "Insert path…",
+        category: "Terminal",
+        offline: false,
+        repeats: false,
+        arguments: Arguments::None,
+        remote: Remote::Never,
+    },
+    Spec {
+        id: "pane.go_to_directory",
+        title: "Go to directory…",
+        category: "Terminal",
+        offline: false,
+        repeats: false,
+        arguments: Arguments::None,
+        remote: Remote::Never,
+    },
+    Spec {
         id: "client.sidebar.toggle",
         title: "Toggle sidebar",
         category: "Navigate",
