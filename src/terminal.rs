@@ -23,48 +23,104 @@ pub enum Part {
     Metadata(Value),
 }
 
+/// The fixed start of a Rex APC. The channel nonce follows it, so this sequence
+/// is rare in ordinary terminal output and is searched for in bulk.
+const APC_INTRODUCER: &[u8] = b"\x1b_rex1;";
+
 /// Retains partial escape prefixes across frames and reconnects. Only a Rex
 /// APC with this channel's nonce is interpreted as transport metadata.
 pub struct ApcParser {
     prefix: Vec<u8>,
     pending: Vec<u8>,
+    introducer: memchr::memmem::Finder<'static>,
 }
 impl ApcParser {
     pub fn new(nonce: u64) -> Self {
         Self {
             prefix: format!("\x1b_rex1;{nonce};").into_bytes(),
             pending: Vec::new(),
+            introducer: memchr::memmem::Finder::new(APC_INTRODUCER),
         }
     }
+    /// Reads the bytes of one frame, returning the terminal output and the Rex
+    /// APC metadata in it.
+    ///
+    /// Ordinary output carries no APC, so it is copied in one go: the
+    /// introducer is searched for in bulk and the bytes before it are moved
+    /// without being examined one by one. Only the introducer itself, and the
+    /// APC that follows it, are read byte by byte.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<Part>> {
         let mut parts = Vec::new();
         let mut output = Vec::new();
-        for &byte in bytes {
-            self.pending.push(byte);
-            loop {
-                if self.pending.starts_with(&self.prefix) {
-                    ensure!(self.pending.len() <= 1024 * 1024, "Rex APC exceeds 1 MiB");
-                    if self.pending.ends_with(b"\x1b\\") {
-                        if !output.is_empty() {
-                            parts.push(Part::Output(std::mem::take(&mut output)));
-                        }
-                        let json = &self.pending[self.prefix.len()..self.pending.len() - 2];
-                        parts.push(Part::Metadata(serde_json::from_slice(json)?));
-                        self.pending.clear();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            if self.pending.is_empty() {
+                match self.introducer.find(rest) {
+                    Some(at) => {
+                        output.extend_from_slice(&rest[..at]);
+                        let end = at + APC_INTRODUCER.len();
+                        self.pending.extend_from_slice(&rest[at..end]);
+                        rest = &rest[end..];
+                        self.drain(&mut parts, &mut output)?;
+                        continue;
                     }
-                    break;
+                    None => {
+                        // No introducer in this frame, but its tail may still become
+                        // one, so those bytes wait for the next frame.
+                        let hold = partial_introducer_len(rest);
+                        let plain = rest.len() - hold;
+                        output.extend_from_slice(&rest[..plain]);
+                        self.pending.extend_from_slice(&rest[plain..]);
+                        break;
+                    }
                 }
-                if self.prefix.starts_with(&self.pending) {
-                    break;
-                }
-                output.push(self.pending.remove(0));
             }
+            // A pending introducer continues byte by byte until it resolves.
+            let byte = rest[0];
+            rest = &rest[1..];
+            self.pending.push(byte);
+            self.drain(&mut parts, &mut output)?;
         }
         if !output.is_empty() {
             parts.push(Part::Output(output));
         }
         Ok(parts)
     }
+    /// Emits as much of the pending bytes as they resolve: output bytes, and a
+    /// Rex APC once its terminator has arrived.
+    fn drain(&mut self, parts: &mut Vec<Part>, output: &mut Vec<u8>) -> Result<()> {
+        loop {
+            if self.pending.starts_with(&self.prefix) {
+                ensure!(self.pending.len() <= 1024 * 1024, "Rex APC exceeds 1 MiB");
+                if self.pending.ends_with(b"\x1b\\") {
+                    if !output.is_empty() {
+                        parts.push(Part::Output(std::mem::take(output)));
+                    }
+                    let json = &self.pending[self.prefix.len()..self.pending.len() - 2];
+                    parts.push(Part::Metadata(serde_json::from_slice(json)?));
+                    self.pending.clear();
+                }
+                break;
+            }
+            if self.prefix.starts_with(&self.pending) {
+                break;
+            }
+            output.push(self.pending.remove(0));
+        }
+        Ok(())
+    }
+}
+
+/// The longest suffix of `bytes` that could still become a Rex APC introducer.
+fn partial_introducer_len(bytes: &[u8]) -> usize {
+    let mut len = bytes.len().min(APC_INTRODUCER.len() - 1);
+    while len > 0 {
+        if bytes[bytes.len() - len..].starts_with(&APC_INTRODUCER[..len]) {
+            return len;
+        }
+        len -= 1;
+    }
+    0
 }
 
 /// How long a program may hold rendering with synchronized output (mode 2026) before the
@@ -615,6 +671,166 @@ fn hyperlink(terminal: &Terminal, at: (u16, u16), uri: &mut Vec<u8>) -> Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The byte-at-a-time parser this one replaced. It is the reference every
+    /// frame is checked against, so the fast path may never change what the
+    /// parser reports.
+    struct BytewiseParser {
+        prefix: Vec<u8>,
+        pending: Vec<u8>,
+    }
+    impl BytewiseParser {
+        fn new(nonce: u64) -> Self {
+            Self {
+                prefix: format!("\x1b_rex1;{nonce};").into_bytes(),
+                pending: Vec::new(),
+            }
+        }
+        fn feed(&mut self, bytes: &[u8]) -> Result<Vec<Part>> {
+            let mut parts = Vec::new();
+            let mut output = Vec::new();
+            for &byte in bytes {
+                self.pending.push(byte);
+                loop {
+                    if self.pending.starts_with(&self.prefix) {
+                        ensure!(self.pending.len() <= 1024 * 1024, "Rex APC exceeds 1 MiB");
+                        if self.pending.ends_with(b"\x1b\\") {
+                            if !output.is_empty() {
+                                parts.push(Part::Output(std::mem::take(&mut output)));
+                            }
+                            let json = &self.pending[self.prefix.len()..self.pending.len() - 2];
+                            parts.push(Part::Metadata(serde_json::from_slice(json)?));
+                            self.pending.clear();
+                        }
+                        break;
+                    }
+                    if self.prefix.starts_with(&self.pending) {
+                        break;
+                    }
+                    output.push(self.pending.remove(0));
+                }
+            }
+            if !output.is_empty() {
+                parts.push(Part::Output(output));
+            }
+            Ok(parts)
+        }
+    }
+
+    /// The parts of a frame, with the output bytes joined, so two parsers can be
+    /// compared without caring where they split their output.
+    fn flatten(parts: &[Part]) -> Vec<Part> {
+        let mut out: Vec<Part> = Vec::new();
+        for part in parts {
+            match (out.last_mut(), part) {
+                (Some(Part::Output(a)), Part::Output(b)) => a.extend(b),
+                (_, part) => out.push(part.clone()),
+            }
+        }
+        out
+    }
+
+    /// A small deterministic generator, so a failing case is reproducible.
+    fn pseudo_random(seed: u64) -> impl Iterator<Item = u8> {
+        let mut state = seed | 1;
+        std::iter::from_fn(move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            Some((state >> 24) as u8)
+        })
+    }
+
+    /// Checks that two parsers report the same thing for one frame.
+    fn assert_same(fast: Result<Vec<Part>>, slow: Result<Vec<Part>>, what: &str) {
+        match (fast, slow) {
+            (Ok(fast), Ok(slow)) => assert_eq!(flatten(&fast), flatten(&slow), "{what}"),
+            (Err(fast), Err(slow)) => {
+                assert_eq!(fast.to_string(), slow.to_string(), "{what}");
+            }
+            _ => panic!("the fast path and the bytewise parser disagree: {what}"),
+        }
+    }
+
+    #[test]
+    fn apc_parser_matches_the_bytewise_parser_on_tricky_frames() {
+        let frames: [&[u8]; 8] = [
+            b"plain text with no escape at all",
+            b"\x1b[31mred\x1b[0m and \x1b[1mbold\x1b[0m",
+            b"\x1b_rex1;7;{\"type\":\"resize\",\"cols\":80,\"rows\":24}\x1b\\",
+            b"before\x1b_rex1;7;{\"type\":\"resize\"}\x1b\\after",
+            b"\x1b_rex1;8;{\"type\":\"resize\"}\x1b\\",
+            b"\x1b_re\x1b_rex1;7;{\"type\":\"resize\"}\x1b\\",
+            b"\x1b_rex1;7;{\"type\":\"resize\"}",
+            b"\x1b]0;title\x07\x1b_rex1;7;{\"type\":\"theme\"}\x1b\\\x1b[0m",
+        ];
+        for frame in frames {
+            let mut fast = ApcParser::new(7);
+            let mut slow = BytewiseParser::new(7);
+            assert_same(
+                fast.feed(frame),
+                slow.feed(frame),
+                &format!("the fast path changed the parts of {frame:?}"),
+            );
+        }
+    }
+
+    #[test]
+    fn apc_parser_matches_the_bytewise_parser_on_random_frames_and_splits() {
+        let mut bytes: Vec<u8> = Vec::new();
+        for _ in 0..64 {
+            bytes.extend(pseudo_random(0x5eed_1234).take(64));
+        }
+        // Some frames carry a real APC, some a nonce of another channel.
+        bytes.extend_from_slice(b"\x1b_rex1;7;{\"type\":\"resize\",\"cols\":80}\x1b\\");
+        bytes.extend(pseudo_random(0xabcd_0007).take(512));
+        bytes.extend_from_slice(b"\x1b_rex1;9;{\"type\":\"resize\"}\x1b\\");
+        for chunk in [1, 2, 3, 5, 8, 13, 64, 4096] {
+            for start in [0, 1, 7, 8, 9, 64] {
+                let mut fast = ApcParser::new(7);
+                let mut slow = BytewiseParser::new(7);
+                let mut at = start % bytes.len();
+                loop {
+                    let end = (at + chunk).min(bytes.len());
+                    assert_same(
+                        fast.feed(&bytes[at..end]),
+                        slow.feed(&bytes[at..end]),
+                        &format!("the fast path changed the parts at chunk {chunk} from {at}"),
+                    );
+                    at = end;
+                    if at == bytes.len() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn apc_parser_copies_plain_output_without_looking_at_every_byte() {
+        let mut parser = ApcParser::new(7);
+        let frame = b"plain \x1b[31mred\x1b[0m tail";
+        let parts = parser.feed(frame).unwrap();
+        assert_eq!(
+            flatten(&parts),
+            vec![Part::Output(frame.to_vec())],
+            "output without an APC is returned as it came"
+        );
+    }
+
+    #[test]
+    fn apc_parser_holds_an_introducer_split_across_frames() {
+        let mut parser = ApcParser::new(7);
+        assert_eq!(
+            parser.feed(b"text\x1b_re").unwrap(),
+            vec![Part::Output(b"text".to_vec())]
+        );
+        assert_eq!(parser.feed(b"x1;7;{\"a\":1}").unwrap(), Vec::<Part>::new());
+        let parts = parser.feed(b"\x1b\\tail").unwrap();
+        assert_eq!(parts.len(), 2);
+        assert!(matches!(parts[0], Part::Metadata(_)));
+        assert_eq!(parts[1], Part::Output(b"tail".to_vec()));
+    }
 
     #[test]
     fn ansi_roles_track_exact_osc_palette_overrides_across_restore_and_reset() {
