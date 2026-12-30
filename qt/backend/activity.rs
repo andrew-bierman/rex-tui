@@ -207,7 +207,10 @@ impl Activity {
                     .into_iter()
                     .chain(blocks.iter().copied().filter(|b| Some(*b) != focused))
                 {
-                    let icon = &panes.iter().find(|p| p["pane"] == pane).unwrap()["icon"];
+                    let Some(icon) = panes.iter().find(|p| p["pane"] == pane).map(|p| &p["icon"])
+                    else {
+                        continue;
+                    };
                     if !icons.iter().any(|v: &Value| v["slug"] == icon["slug"]) {
                         icons.push(icon.clone());
                     }
@@ -243,7 +246,7 @@ impl Activity {
                     _ if fold.bell || matches!(progress, Some(TerminalProgress::Paused(_))) => 2,
                     _ => 3,
                 };
-                rows.push(json!({"key":serde_json::to_string(&key).unwrap(),"host":host,"hostLabel":label,"epoch":model.connection_epoch,"activityEpoch":model.activity_epoch,
+                rows.push(json!({"key":serde_json::to_string(&key).unwrap_or_default(),"host":host,"hostLabel":label,"epoch":model.connection_epoch,"activityEpoch":model.activity_epoch,
                     "session":session.session_id,"sessionLabel":session.label,"window":id,"pane":focused,"label":title,"state":state_name(state),"rank":list_rank,"word":word,"wordRank":word_rank,"listed":listed,
                     "listWord":match state {ProgramState::Working=>"Working",_ if fold.done&&!matches!(state,ProgramState::Blocked|ProgramState::Error)=>"Done",_=>word.as_str()},
                     "groupName":match list_rank {0=>"Needs you",1=>"Error",2=>"Done",_=>"Working"},

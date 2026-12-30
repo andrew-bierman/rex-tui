@@ -510,7 +510,9 @@ impl Workspace {
                         json!({"session_id":target.session,"window_label":DEFAULT_TAB_LABEL,"layout":layout,"focus":true}),
                     )
                 } else {
-                    let direction = args["direction"].as_str().unwrap();
+                    let direction = args["direction"]
+                        .as_str()
+                        .context("Missing split direction.")?;
                     let (direction, side) = match direction {
                         "left" => ("horizontal", "before"),
                         "right" => ("horizontal", "after"),
@@ -594,7 +596,10 @@ impl Workspace {
                 let muted = MutedTab {
                     endpoint: endpoint.into(),
                     session: target.session().into(),
-                    window: target.window.clone().unwrap(),
+                    window: target
+                        .window
+                        .clone()
+                        .context("That tab is no longer available.")?,
                 };
                 let was = settings.muted_tabs.contains(&muted);
                 settings.muted_tabs.retain(|m| m != &muted);
@@ -606,7 +611,10 @@ impl Workspace {
                 out.settings_changed = true;
             }
             Action::Focus | Action::Move => {
-                let side = args["direction"].as_str().and_then(Side::parse).unwrap();
+                let side = args["direction"]
+                    .as_str()
+                    .and_then(Side::parse)
+                    .context("Missing direction.")?;
                 if let Some(other) = layout::neighbour(window, target.pane(), side) {
                     out.commands.push(if matches!(action, Action::Focus) {
                         one("session.focus_block", json!({"block_id":other}))
@@ -633,10 +641,14 @@ impl Workspace {
                     .push(one("session.zoom_block", json!({"block_id":target.pane})));
             }
             Action::Resize => {
+                let side = args["direction"]
+                    .as_str()
+                    .and_then(Side::parse)
+                    .context("Missing direction.")?;
                 if let Some(d) = layout::resized_by(
                     window,
                     target.pane(),
-                    args["direction"].as_str().and_then(Side::parse).unwrap(),
+                    side,
                     args["amount"].as_f64().unwrap_or(5.) / 100.,
                 ) {
                     out.commands.push(divider(&target, d));
