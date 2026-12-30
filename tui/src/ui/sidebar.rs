@@ -16,7 +16,10 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(PartialEq, Eq)]
@@ -79,6 +82,9 @@ impl Row<'_> {
 }
 
 fn contains_query(haystack: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
     if query.is_ascii() {
         let needle = query.as_bytes();
         return haystack
@@ -87,6 +93,17 @@ fn contains_query(haystack: &str, query: &str) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle));
     }
     haystack.to_lowercase().contains(query)
+}
+
+fn normalized_query(raw: &str) -> Option<Cow<'_, str>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.is_ascii() {
+        Some(Cow::Borrowed(trimmed))
+    } else {
+        Some(Cow::Owned(trimmed.to_lowercase()))
+    }
 }
 
 pub(super) fn rows<'a>(
@@ -187,15 +204,27 @@ impl Screen {
 
     fn restore_selection(&mut self, rows: &[Row<'_>], state: &Value) {
         if let Some((host, session, tab)) = &self.selected_id {
-            for id in [
-                RowId(host, session, tab),
-                RowId(host, session, ""),
-                RowId(host, "", ""),
-            ] {
-                if let Some(index) = rows.iter().position(|row| row.id() == id) {
+            let exact = RowId(host, session, tab);
+            let session_fallback = RowId(host, session, "");
+            let host_fallback = RowId(host, "", "");
+            let mut session_idx = None;
+            let mut host_idx = None;
+            for (index, row) in rows.iter().enumerate() {
+                let id = row.id();
+                if id == exact {
                     self.selected = index;
                     return;
                 }
+                if session_idx.is_none() && id == session_fallback {
+                    session_idx = Some(index);
+                }
+                if host_idx.is_none() && id == host_fallback {
+                    host_idx = Some(index);
+                }
+            }
+            if let Some(index) = session_idx.or(host_idx) {
+                self.selected = index;
+                return;
             }
         } else if let Some(index) = rows.iter().rposition(|row| row.active(state)) {
             self.selected = index;
@@ -228,10 +257,10 @@ impl Screen {
     }
 
     pub(super) fn visible_rows<'a>(&self, state: &'a Value) -> Vec<Row<'a>> {
-        let query = self.filter.as_ref().and_then(|filter| {
-            let query = filter.query.trim();
-            (!query.is_empty()).then(|| query.to_lowercase())
-        });
+        let query = self
+            .filter
+            .as_ref()
+            .and_then(|filter| normalized_query(&filter.query));
         sidebar_rows(state, &self.folded, query.as_deref())
     }
 
@@ -239,24 +268,27 @@ impl Screen {
         let Some(filter) = self.filter.as_ref() else {
             return;
         };
-        let query = filter.query.trim().to_lowercase();
-        if query.is_empty() {
+        let Some(query) = normalized_query(&filter.query) else {
             self.selected_id = filter.previous_selection.clone();
-        } else {
-            let rows = self.visible_rows(state);
-            let matched = |row: &Row<'_>| {
-                contains_query(&label(row.tab.or(row.session).unwrap_or(row.host)), &query)
-            };
-            let index = rows.iter().position(|row| {
-                matched(row)
-                    && self
-                        .selected_id
-                        .as_ref()
-                        .is_some_and(|(h, s, t)| row.id() == RowId(h, s, t))
-            });
-            self.selected = index.or_else(|| rows.iter().position(matched)).unwrap_or(0);
-            self.remember_selection(&rows);
-        }
+            self.dirty = true;
+            return;
+        };
+        let rows = sidebar_rows(state, &self.folded, Some(query.as_ref()));
+        let matched = |row: &Row<'_>| {
+            contains_query(
+                &label(row.tab.or(row.session).unwrap_or(row.host)),
+                query.as_ref(),
+            )
+        };
+        let index = rows.iter().position(|row| {
+            matched(row)
+                && self
+                    .selected_id
+                    .as_ref()
+                    .is_some_and(|(h, s, t)| row.id() == RowId(h, s, t))
+        });
+        self.selected = index.or_else(|| rows.iter().position(matched)).unwrap_or(0);
+        self.remember_selection(&rows);
         self.dirty = true;
     }
 
@@ -596,14 +628,14 @@ impl Screen {
             } else {
                 0
             };
-            let count_badge = if count == 0 {
-                String::new()
+            let count_badge: Cow<'static, str> = if count == 0 {
+                Cow::Borrowed("")
             } else {
-                format!("[{count}] ")
+                Cow::Owned(format!("[{count}] "))
             };
             let mut spans = Vec::with_capacity(6);
             spans.push(Span::raw(if cursor { "› " } else { "  " }));
-            let (badge, name) = if let Some(tab) = row.tab {
+            let (badge, name): (Cow<'static, str>, Cow<'_, str>) = if let Some(tab) = row.tab {
                 spans.push(Span::raw("    "));
                 spans.push(if selected {
                     Span::styled("▰ ", styled(accent))
@@ -613,7 +645,7 @@ impl Screen {
                 let badge = attention
                     .tab(host, session, window)
                     .map_or("", Status::badge);
-                (badge.to_owned(), label(tab))
+                (Cow::Borrowed(badge), label(tab))
             } else if let Some(session) = row.session {
                 // A visible tab row carries the marker for its own session.
                 spans.push(if selected && row.expanded != Some(true) {
@@ -652,7 +684,14 @@ impl Screen {
             ));
             let line = if cursor {
                 if rest > 0 {
-                    spans.push(Span::raw(" ".repeat(rest)));
+                    const SPACES: &str =
+                        "                                                                ";
+                    let pad: Cow<'static, str> = if rest <= SPACES.len() {
+                        Cow::Borrowed(&SPACES[..rest])
+                    } else {
+                        Cow::Owned(" ".repeat(rest))
+                    };
+                    spans.push(Span::raw(pad));
                 }
                 Line::from(spans).style(chrome.selection())
             } else {

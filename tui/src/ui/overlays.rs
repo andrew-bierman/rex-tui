@@ -18,31 +18,29 @@ use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 
 /// A shortcut and what it does.
-type Hint = (String, &'static str);
+type Hint<'a> = (&'a str, &'static str);
 
 fn focus_label(sidebar: bool) -> &'static str {
     if sidebar { " Sidebar  " } else { " Terminal  " }
 }
 
-fn hint_width((key, label): &Hint) -> usize {
+fn hint_width((key, label): &Hint<'_>) -> usize {
     key.width() + 1 + label.width()
-}
-
-fn hints_width(hints: &[Hint], gap: usize) -> usize {
-    hints.iter().map(hint_width).sum::<usize>() + gap * hints.len().saturating_sub(1)
 }
 
 /// Whole hints only. The ones before the last give way first, because the last
 /// is the way out.
-fn hint_spans(mut hints: Vec<Hint>, width: usize) -> Vec<Span<'static>> {
-    while hints_width(&hints, 1) > width {
-        if hints.len() > 2 {
-            hints.remove(hints.len() - 2);
+fn hint_spans(mut hints: Vec<Hint<'_>>, width: usize) -> Vec<Span<'static>> {
+    let mut sum: usize = hints.iter().map(hint_width).sum();
+    while !hints.is_empty() && sum + hints.len().saturating_sub(1) > width {
+        let removed = if hints.len() > 2 {
+            hints.remove(hints.len() - 2)
         } else {
-            hints.pop();
-        }
+            hints.pop().expect("non-empty hints")
+        };
+        sum -= hint_width(&removed);
     }
-    let gap = if hints_width(&hints, 2) <= width {
+    let gap = if sum + 2 * hints.len().saturating_sub(1) <= width {
         "  "
     } else {
         " "
@@ -52,24 +50,22 @@ fn hint_spans(mut hints: Vec<Hint>, width: usize) -> Vec<Span<'static>> {
         if !spans.is_empty() {
             spans.push(Span::raw(gap));
         }
-        spans.push(Span::styled(key, Style::new().bold()));
+        spans.push(Span::styled(key.to_owned(), Style::new().bold()));
         spans.push(Span::raw(format!(" {label}")));
     }
     spans
 }
 
 impl Screen {
-    fn hint(&self, action: Action, label: &'static str) -> Option<Hint> {
-        self.settings
-            .shortcut(action)
-            .map(|key| (key.to_owned(), label))
+    fn hint(&self, action: Action, label: &'static str) -> Option<Hint<'_>> {
+        self.settings.shortcut(action).map(|key| (key, label))
     }
 
     pub(super) fn draw_empty(&self, frame: &mut Frame<'_>, area: Rect, state: &Value) {
         let status = text(state, "status");
         let open = || {
             if self.sidebar {
-                vec![("↑↓".into(), "Move"), ("↵".into(), "Open")]
+                vec![("↑↓", "Move"), ("↵", "Open")]
             } else {
                 Vec::from_iter(self.hint(Action::ToggleFocus, "Browse"))
             }
@@ -284,36 +280,31 @@ impl Screen {
 
     /// Hints for the focused area, then for the workspace. Without a state,
     /// every hint that focus can ever show.
-    fn hints(
-        &self,
+    fn hints<'a>(
+        &'a self,
         state: Option<&Value>,
         has_attention: bool,
         sidebar: bool,
-    ) -> (Vec<Hint>, Vec<Hint>) {
+    ) -> (Vec<Hint<'a>>, Vec<Hint<'a>>) {
         let several = |key: &str| state.is_none_or(|state| items(&state[key]).len() > 1);
         let pane = state.is_none_or(|state| state["pane"].is_string());
         let when = |shown: bool, action, label| shown.then(|| self.hint(action, label)).flatten();
         let mode = if sidebar {
-            let mut hints = vec![
-                ("↑↓".into(), "Move"),
-                ("←→".into(), "Fold"),
-                ("↵".into(), "Open"),
-            ];
+            let mut hints = Vec::with_capacity(5);
+            hints.extend([("↑↓", "Move"), ("←→", "Fold"), ("↵", "Open")]);
             hints.extend(self.hint(Action::FilterSidebar, "Filter"));
             hints.extend(when(pane, Action::ToggleFocus, "Type"));
             hints
         } else {
-            [
-                self.hint(Action::ToggleFocus, "Browse"),
-                when(several("windows"), Action::PreviousTab, "Prev"),
-                when(several("windows"), Action::NextTab, "Next"),
-                when(several("panes"), Action::NextPane, "Pane"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect()
+            let mut hints = Vec::with_capacity(4);
+            hints.extend(self.hint(Action::ToggleFocus, "Browse"));
+            hints.extend(when(several("windows"), Action::PreviousTab, "Prev"));
+            hints.extend(when(several("windows"), Action::NextTab, "Next"));
+            hints.extend(when(several("panes"), Action::NextPane, "Pane"));
+            hints
         };
-        let actions = [
+        let mut actions = Vec::with_capacity(10);
+        for hint in [
             self.hint(Action::Settings, "Help"),
             when(has_attention, Action::NextAttention, "Attention"),
             self.hint(Action::CopySelection, "Copy"),
@@ -327,7 +318,9 @@ impl Screen {
         ]
         .into_iter()
         .flatten()
-        .collect();
+        {
+            actions.push(hint);
+        }
         (mode, actions)
     }
 
@@ -335,9 +328,38 @@ impl Screen {
     /// status, each change would resize every pane.
     fn footer_rows(&self, width: usize) -> usize {
         let fits = |sidebar| {
-            let (mut hints, actions) = self.hints(None, false, sidebar);
-            hints.extend(actions);
-            focus_label(sidebar).width() + hints_width(&hints, 1) <= width
+            let mut count = 0usize;
+            let mut sum = 0usize;
+            let mut add = |hint: Option<Hint<'_>>| {
+                if let Some(hint) = hint {
+                    count += 1;
+                    sum += hint_width(&hint);
+                }
+            };
+            if sidebar {
+                add(Some(("↑↓", "Move")));
+                add(Some(("←→", "Fold")));
+                add(Some(("↵", "Open")));
+                add(self.hint(Action::FilterSidebar, "Filter"));
+                add(self.hint(Action::ToggleFocus, "Type"));
+            } else {
+                add(self.hint(Action::ToggleFocus, "Browse"));
+                add(self.hint(Action::PreviousTab, "Prev"));
+                add(self.hint(Action::NextTab, "Next"));
+                add(self.hint(Action::NextPane, "Pane"));
+            }
+            add(self.hint(Action::Settings, "Help"));
+            add(self.hint(Action::CopySelection, "Copy"));
+            if !sidebar {
+                add(self.hint(Action::Find, "Find"));
+            }
+            add(self.hint(Action::ComposeInput, "Compose"));
+            add(self.hint(Action::NewSession, "Session"));
+            add(self.hint(Action::NewTab, "Tab"));
+            add(self.hint(Action::SplitRight, "Split →"));
+            add(self.hint(Action::SplitDown, "Split ↓"));
+            add(self.hint(Action::Quit, "Exit"));
+            focus_label(sidebar).width() + sum + count.saturating_sub(1) <= width
         };
         if fits(true) && fits(false) { 1 } else { 2 }
     }
@@ -371,10 +393,10 @@ impl Screen {
         let (mode, mut actions) = if self.copy_mode.is_some() {
             (
                 vec![
-                    ("hjkl".into(), "Move"),
-                    ("v/V".into(), "Select"),
-                    ("y".into(), "Copy"),
-                    ("Esc".into(), "Leave"),
+                    ("hjkl", "Move"),
+                    ("v/V", "Select"),
+                    ("y", "Copy"),
+                    ("Esc", "Leave"),
                 ],
                 vec![],
             )
@@ -383,10 +405,10 @@ impl Screen {
         } else if self.filtering() {
             (
                 vec![
-                    ("↑↓".into(), "Move"),
-                    ("↵".into(), "Open"),
-                    ("Ctrl+U".into(), "Clear"),
-                    ("Esc".into(), "End filter"),
+                    ("↑↓", "Move"),
+                    ("↵", "Open"),
+                    ("Ctrl+U", "Clear"),
+                    ("Esc", "End filter"),
                 ],
                 vec![],
             )

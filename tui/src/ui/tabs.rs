@@ -93,40 +93,44 @@ pub(super) fn draw_tabs(
     let strip = width.saturating_sub(4);
     let state_host = text(state, "host");
     let state_session = text(state, "session");
-    let tabs: Vec<Line<'_>> = windows
-        .iter()
-        .map(|tab| {
-            let badge = attention
-                .tab(state_host, state_session, text(tab, "id"))
-                .map_or("", Status::badge);
-            let name = fit(&label(tab), strip.min(28).saturating_sub(4 + badge.width()));
-            if tab["id"] == state["window"] {
-                Line::styled(format!(" ▰ {badge}{name} "), chrome.selection())
-            } else if badge.is_empty() {
-                Line::raw(format!(" ▫ {name} "))
-            } else {
-                Line::from(vec![
-                    Span::raw(" ▫ "),
-                    Span::styled(badge, Style::new().fg(chrome.warning).bold()),
-                    Span::raw(format!("{name} ")),
-                ])
-            }
-        })
-        .collect();
-    let (mut start, mut end) = (0, tabs.len());
-    if tabs.iter().map(Line::width).sum::<usize>() > width {
-        start = windows
-            .iter()
-            .position(|tab| tab["id"] == state["window"])
-            .unwrap_or_default();
-        end = start + 1;
-        let mut room = strip.saturating_sub(tabs[start].width());
-        while start > 0 && tabs[start - 1].width() <= room {
-            start -= 1;
-            room -= tabs[start].width();
+    let mut tabs: Vec<(Line<'_>, usize)> = Vec::with_capacity(windows.len());
+    let mut total_width = 0usize;
+    let mut active_index = 0usize;
+    for (index, tab) in windows.iter().enumerate() {
+        let is_active = tab["id"] == state["window"];
+        if is_active {
+            active_index = index;
         }
-        while end < tabs.len() && tabs[end].width() <= room {
-            room -= tabs[end].width();
+        let badge = attention
+            .tab(state_host, state_session, text(tab, "id"))
+            .map_or("", Status::badge);
+        let name = fit(&label(tab), strip.min(28).saturating_sub(4 + badge.width()));
+        let line = if is_active {
+            Line::styled(format!(" ▰ {badge}{name} "), chrome.selection())
+        } else if badge.is_empty() {
+            Line::raw(format!(" ▫ {name} "))
+        } else {
+            Line::from(vec![
+                Span::raw(" ▫ "),
+                Span::styled(badge, Style::new().fg(chrome.warning).bold()),
+                Span::raw(format!("{name} ")),
+            ])
+        };
+        let line_width = line.width();
+        total_width += line_width;
+        tabs.push((line, line_width));
+    }
+    let (mut start, mut end) = (0, tabs.len());
+    if total_width > width {
+        start = active_index;
+        end = start + 1;
+        let mut room = strip.saturating_sub(tabs[start].1);
+        while start > 0 && tabs[start - 1].1 <= room {
+            start -= 1;
+            room -= tabs[start].1;
+        }
+        while end < tabs.len() && tabs[end].1 <= room {
+            room -= tabs[end].1;
             end += 1;
         }
     }
@@ -137,8 +141,8 @@ pub(super) fn draw_tabs(
     let more = end < tabs.len();
     let mut areas = Vec::with_capacity(end - start);
     let mut x = inner.x + if start > 0 { 2 } else { 0 };
-    for (tab, window) in tabs.into_iter().zip(windows).take(end).skip(start) {
-        let width = (tab.width() as u16).min(inner.right().saturating_sub(x));
+    for ((tab, tab_width), window) in tabs.into_iter().zip(windows).take(end).skip(start) {
+        let width = (tab_width as u16).min(inner.right().saturating_sub(x));
         areas.push((
             Rect::new(x, inner.y, width, 1),
             text(window, "id").to_owned(),
