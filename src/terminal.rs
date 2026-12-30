@@ -379,7 +379,7 @@ impl Frame {
     /// Inclusive cell bounds, preserving wide glyphs and whole words/paths.
     pub fn selection_range(&self, index: usize, unit: SelectionUnit) -> Option<(usize, usize)> {
         let cols = self.cols as usize;
-        let row = index / cols;
+        let row = index.checked_div(cols)?;
         let cells = self.cells.get(row)?;
         let mut start = index % cols;
         cells.get(start)?;
@@ -394,7 +394,7 @@ impl Frame {
             SelectionUnit::Cell => {}
             SelectionUnit::Line => {
                 start = 0;
-                end = cells.len() - 1;
+                end = cells.len().checked_sub(1)?;
             }
             SelectionUnit::Word => {
                 let kind = |mut col: usize| {
@@ -442,31 +442,45 @@ impl Frame {
     }
 
     pub fn selected_text(&self, a: usize, b: usize) -> String {
-        let (start, end) = (a.min(b), a.max(b));
         let cols = self.cols as usize;
-        let mut lines = Vec::new();
-        for row in start / cols..=end / cols {
+        if cols == 0 {
+            return String::new();
+        }
+        let (start, end) = (a.min(b), a.max(b));
+        let first_row = start / cols;
+        let last_row = end / cols;
+        let cap = end
+            .saturating_sub(start)
+            .saturating_add(1)
+            .min(cols.saturating_mul(self.cells.len()));
+        let mut out = String::with_capacity(cap);
+        for row in first_row..=last_row {
             let Some(cells) = self.cells.get(row) else {
                 break;
             };
-            let mut line = String::new();
-            for (col, cell) in cells.iter().enumerate() {
-                let index = row * cols + col;
-                if index >= start
-                    && index <= end
-                    && !cell.spacer_tail
-                    && !cell.text.starts_with('\u{10eeee}')
-                {
-                    line.push_str(if cell.text.is_empty() {
+            if row > first_row {
+                out.push('\n');
+            }
+            let row_start = out.len();
+            let row_base = row * cols;
+            let last_col = end
+                .saturating_sub(row_base)
+                .saturating_add(1)
+                .min(cells.len());
+            let first_col = start.saturating_sub(row_base).min(last_col);
+            for cell in &cells[first_col..last_col] {
+                if !cell.spacer_tail && !cell.text.starts_with('\u{10eeee}') {
+                    out.push_str(if cell.text.is_empty() {
                         " "
                     } else {
                         &cell.text
                     });
                 }
             }
-            lines.push(line.trim_end().to_owned());
+            let trimmed = row_start + out[row_start..].trim_end().len();
+            out.truncate(trimmed);
         }
-        lines.join("\n")
+        out
     }
 }
 pub struct Renderer {
@@ -519,18 +533,22 @@ impl Renderer {
         } else {
             None
         };
+        let cols = snapshot.cols()?;
+        let rows = snapshot.rows()?;
+        let col_count = usize::from(cols);
+        let row_count = usize::from(rows);
         let mut frame = Frame {
-            cols: snapshot.cols()?,
-            rows: snapshot.rows()?,
-            cells: Vec::new(),
-            selection_rows: Vec::new(),
+            cols,
+            rows,
+            cells: Vec::with_capacity(row_count),
+            selection_rows: Vec::with_capacity(row_count),
             selection_text,
             selection_error,
             selection_revision: 0,
             fg,
             bg,
             inherit_colors,
-            ansi_rows: ansi_override_mask.map(|_| Vec::new()),
+            ansi_rows: ansi_override_mask.map(|_| Vec::with_capacity(row_count)),
             cursor: if snapshot.cursor_visible()? {
                 snapshot.cursor_viewport()?.map(|p| (p.x, p.y))
             } else {
@@ -548,10 +566,10 @@ impl Renderer {
             mouse_tracking: terminal.is_mouse_tracking()?,
             images: self.images.frame(terminal, &snapshot)?,
             cell_pixels: [
-                terminal.width_px()? / u32::from(snapshot.cols()?).max(1),
-                terminal.height_px()? / u32::from(snapshot.rows()?).max(1),
+                terminal.width_px()? / u32::from(cols).max(1),
+                terminal.height_px()? / u32::from(rows).max(1),
             ],
-            wrapped: Vec::new(),
+            wrapped: Vec::with_capacity(row_count),
             search: None,
         };
         let mut uri = Vec::new();
@@ -566,9 +584,8 @@ impl Renderer {
             frame.wrapped.push(raw_row.is_wrapped()?);
             let row_links = raw_row.has_hyperlink()?;
             let mut cells = self.cells.update(row)?;
-            let mut line: Vec<Cell> = Vec::new();
-            let mut ansi =
-                ansi_override_mask.map(|_| String::with_capacity(usize::from(frame.cols) * 2));
+            let mut line: Vec<Cell> = Vec::with_capacity(col_count);
+            let mut ansi = ansi_override_mask.map(|_| String::with_capacity(col_count * 2));
             while let Some(cell) = cells.next() {
                 let mut text = String::new();
                 cell.graphemes_utf8(&mut text)?;
@@ -970,6 +987,16 @@ mod tests {
         let line = frame.selection_range(43, SelectionUnit::Line).unwrap();
         assert_eq!(frame.selected_text(line.0, line.1), "e\u{301} 🦀 tail");
         assert!(frame.selection_range(120, SelectionUnit::Word).is_none());
+
+        // Blank trailing rows preserve their newline without trailing spaces, and zero-col frames stay safe.
+        assert_eq!(
+            frame.selected_text(0, 85),
+            "alpha /tmp/beta-gamma.txt 世界\ne\u{301} 🦀 tail\n"
+        );
+        let mut zero = frame;
+        zero.cols = 0;
+        assert!(zero.selection_range(0, SelectionUnit::Cell).is_none());
+        assert_eq!(zero.selected_text(0, 5), "");
     }
 
     #[test]
