@@ -38,6 +38,10 @@ pub fn command(r: &Value) -> Result<Command> {
                 Some("up") => Phase::Up,
                 Some("all") => Phase::All,
                 Some("clear") => Phase::Clear,
+                Some("mark") => Phase::Mark,
+                Some("extend") => Phase::Extend {
+                    lines: r["lines"].as_bool().context("invalid lines")?,
+                },
                 _ => bail!("invalid selection phase"),
             };
             Command::Selection(Input {
@@ -104,6 +108,14 @@ mod tests {
         assert!(matches!(input.phase, Phase::Down(2)));
         assert_eq!(input.geometry.columns, 80);
         assert!(command(&json!({"op":"selection","phase":"invented"})).is_err());
+        let mut keyboard = value.clone();
+        keyboard["phase"] = json!("extend");
+        assert!(command(&keyboard).is_err(), "extend names its unit");
+        keyboard["lines"] = json!(true);
+        let Command::Selection(input) = command(&keyboard).unwrap() else {
+            panic!("selection")
+        };
+        assert!(matches!(input.phase, Phase::Extend { lines: true }));
     }
 
     #[test]

@@ -2,6 +2,7 @@ mod attention;
 mod attention_notifications;
 mod cli;
 mod close;
+mod copy_mode;
 mod input_prompt;
 mod mouse;
 mod pane_links;
@@ -13,6 +14,7 @@ mod ui;
 
 use anyhow::{Context, Result, bail};
 use close::{CloseDialog, CloseTarget};
+use copy_mode::{CopyMode, Step};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use input_prompt::{Edit, InputPrompt, RenameTarget};
 use mouse::{Choice, Focus, FocusStatus, MenuAction, Pointer, PointerAction};
@@ -237,6 +239,14 @@ fn scroll_active_pane(state: &Value, action: Action) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+fn prompt_jump(state: &Value, action: Action) -> Option<Value> {
+    let mut request = scroll_active_pane(state, Action::ScrollUp)?;
+    request["op"] = json!("prompt_step");
+    request["older"] = json!(action == Action::PreviousPrompt);
+    request.as_object_mut()?.remove("lines");
+    Some(request)
 }
 
 fn resize_split(state: &Value, action: Action, kind: KeyEventKind) -> Option<Value> {
@@ -580,6 +590,31 @@ fn run(
             backend.send(request)?;
             screen.dirty = true;
         }
+        if screen
+            .copy_mode
+            .as_ref()
+            .is_some_and(|mode| !mode.active(&state, &screen.pane_grids))
+            && let Some(mode) = screen.copy_mode.take()
+        {
+            backend.send(mode.clear(&mut screen.selection))?;
+            screen.dirty = true;
+        }
+        if let Some(result) = screen
+            .copy_mode
+            .as_ref()
+            .and_then(|mode| mode.copied(&state))
+            && let Some(mode) = screen.copy_mode.take()
+        {
+            problem = match result {
+                Ok(text) => {
+                    selection::write_clipboard(&mut std::io::stdout(), text)?;
+                    String::new()
+                }
+                Err(message) => message.into(),
+            };
+            backend.send(mode.clear(&mut screen.selection))?;
+            screen.dirty = true;
+        }
         if let Some(result) = screen.selection.take_copy(&state) {
             problem = match result {
                 Ok(text) => {
@@ -794,6 +829,58 @@ fn run(
             }
             if swallowed {
                 continue;
+            }
+        }
+        if screen.copy_mode.is_some() {
+            match &input {
+                Event::Key(key) => {
+                    let action = screen.settings.action(*key);
+                    // Detaching still works; every other key belongs to copy mode.
+                    if action != Some(Action::Quit) {
+                        consume_modal_key(&mut modal_keys, *key, true);
+                        let Some(mode) = screen.copy_mode.as_mut() else {
+                            continue;
+                        };
+                        let step = match action {
+                            Some(Action::CopyMode) if key.kind == KeyEventKind::Press => Step::Exit,
+                            Some(jump @ (Action::PreviousPrompt | Action::NextPrompt))
+                                if key.kind != KeyEventKind::Release =>
+                            {
+                                Step::Send(
+                                    mode.jump(
+                                        jump == Action::PreviousPrompt,
+                                        &mut screen.selection,
+                                    ),
+                                )
+                            }
+                            _ => mode.key(*key, &mut screen.selection),
+                        };
+                        match step {
+                            Step::Send(requests) => {
+                                for request in requests {
+                                    backend.send(request)?;
+                                }
+                            }
+                            Step::Exit => {
+                                if let Some(mode) = screen.copy_mode.take() {
+                                    backend.send(mode.clear(&mut screen.selection))?;
+                                }
+                                problem.clear();
+                            }
+                        }
+                        screen.dirty = true;
+                        continue;
+                    }
+                }
+                // A click leaves copy mode and then does what it always does.
+                Event::Mouse(event) if matches!(event.kind, event::MouseEventKind::Down(_)) => {
+                    if let Some(mode) = screen.copy_mode.take() {
+                        backend.send(mode.clear(&mut screen.selection))?;
+                    }
+                    screen.dirty = true;
+                }
+                Event::Paste(_) => continue,
+                _ => {}
             }
         }
         match input {
@@ -1143,6 +1230,33 @@ fn run(
                         action @ (Action::ScrollUp | Action::ScrollDown | Action::JumpToLiveOutput),
                     ) => {
                         if down && let Some(request) = scroll_active_pane(&state, action) {
+                            backend.send(request)?;
+                        }
+                    }
+                    Some(Action::CopyMode) => {
+                        if key.kind == KeyEventKind::Press {
+                            match CopyMode::enter(&state, &screen.pane_grids) {
+                                Ok(mode) => {
+                                    // Its selection replaces any made with the mouse.
+                                    if let Some(request) = screen.selection.reconcile(
+                                        &state,
+                                        &screen.pane_grids,
+                                        false,
+                                    ) {
+                                        backend.send(request)?;
+                                    }
+                                    screen.copy_mode = Some(mode);
+                                    screen.sidebar = false;
+                                    modal_keys.insert(key.code);
+                                    problem.clear();
+                                }
+                                Err(message) => problem = message.into(),
+                            }
+                            screen.dirty = true;
+                        }
+                    }
+                    Some(action @ (Action::PreviousPrompt | Action::NextPrompt)) => {
+                        if down && let Some(request) = prompt_jump(&state, action) {
                             backend.send(request)?;
                         }
                     }

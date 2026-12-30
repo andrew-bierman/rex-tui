@@ -52,10 +52,13 @@ pub enum Action {
     MoveSidebarUp,
     MoveSidebarDown,
     OpenLinks,
+    CopyMode,
+    PreviousPrompt,
+    NextPrompt,
     Quit,
 }
 
-const DEFAULT_KEYS: [(Action, &str); 37] = [
+const DEFAULT_KEYS: [(Action, &str); 40] = [
     (Action::Settings, "F1"),
     (Action::NewSession, "F2"),
     (Action::PreviousTab, "F3"),
@@ -93,6 +96,9 @@ const DEFAULT_KEYS: [(Action, &str); 37] = [
     (Action::MoveSidebarUp, "Alt+Shift+Up"),
     (Action::MoveSidebarDown, "Alt+Shift+Down"),
     (Action::OpenLinks, "Alt+o"),
+    (Action::CopyMode, "Alt+v"),
+    (Action::PreviousPrompt, "Alt+Shift+PageUp"),
+    (Action::NextPrompt, "Alt+Shift+PageDown"),
 ];
 
 impl Action {
@@ -141,6 +147,9 @@ impl Action {
             Self::MoveSidebarUp => "Move sidebar row up",
             Self::MoveSidebarDown => "Move sidebar row down",
             Self::OpenLinks => "Choose a visible web link",
+            Self::CopyMode => "Copy mode: select with the keyboard",
+            Self::PreviousPrompt => "Jump to the previous prompt",
+            Self::NextPrompt => "Jump to the next prompt",
             Self::Quit => "Detach and quit",
         }
     }
@@ -513,6 +522,9 @@ impl Settings {
                     | Action::MoveSidebarUp
                     | Action::MoveSidebarDown
                     | Action::OpenLinks
+                    | Action::CopyMode
+                    | Action::PreviousPrompt
+                    | Action::NextPrompt
             )
         };
         let mut defaults = DEFAULT_KEYS;
