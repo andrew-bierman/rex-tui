@@ -300,12 +300,19 @@ mod tests {
             let home = dir.path();
             let script = |name: &str, body: &str| {
                 let path = home.join(name);
-                fs::write(
-                    &path,
-                    format!("#!/bin/sh\ncd '{}'\n{body}\n", home.display()),
-                )
-                .unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+                // A child writes it: a handle held here can be inherited by a test forking
+                // on another thread, and running the script then fails with ETXTBSY.
+                let mut writer = std::process::Command::new("sh")
+                    .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+                    .arg(&path)
+                    .stdin(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let text = format!("#!/bin/sh\ncd '{}'\n{body}\n", home.display());
+                let mut input = writer.stdin.take().unwrap();
+                std::io::Write::write_all(&mut input, text.as_bytes()).unwrap();
+                drop(input);
+                assert!(writer.wait().unwrap().success());
                 path
             };
             let ssh = script(
