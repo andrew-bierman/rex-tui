@@ -1567,27 +1567,42 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Writes an executable script from a child process. Writing it here would let a test
+    /// forking on another thread inherit the write handle, and running it then fails with
+    /// "Text file busy".
+    #[cfg(unix)]
+    fn write_script(path: &std::path::Path, body: &str) {
+        use std::io::Write;
+
+        let mut writer = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = writer.stdin.take().unwrap();
+        input.write_all(body.as_bytes()).unwrap();
+        drop(input);
+        assert!(writer.wait().unwrap().success());
+    }
+
     #[cfg(unix)]
     #[test]
     fn dropping_the_backend_lets_it_shut_down_instead_of_killing_it() {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = settings::tests::Fixture::new();
         let script = fixture.0.join("backend.sh");
         let marker = fixture.0.join("shut-down");
         let ready = fixture.0.join("ready");
         // A backend that saves its settings and stops its hosts only once it is asked to
         // shut down. `$2` is the profile path the TUI passes after `--config`.
-        std::fs::write(
+        write_script(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '{{\"type\":\"hello\",\"version\":3}}\\n'\n: > {ready:?}\n\
                  IFS= read -r line\nsleep 0.2\nprintf '%s' \"$line\" > \"$2\"\n",
                 ready = ready
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let backend = Backend::start(script, marker.clone(), false).unwrap();
         while !ready.exists() {
             std::thread::sleep(Duration::from_millis(5));
@@ -1604,17 +1619,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_line_that_is_not_utf8_does_not_end_the_backend_stream() {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = settings::tests::Fixture::new();
         let script = fixture.0.join("backend.sh");
-        std::fs::write(
+        write_script(
             &script,
             "#!/bin/sh\nprintf '{\"type\":\"hello\",\"version\":3}\\n'\nprintf '\\377\\376\\n'\n\
              printf '{\"type\":\"state\",\"connected\":true}\\n'\nIFS= read -r line\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let backend = Backend::start(script, fixture.0.join("profile"), false).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1658,16 +1669,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_write_reports_why_the_backend_went_away() {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = settings::tests::Fixture::new();
         let script = fixture.0.join("backend.sh");
-        std::fs::write(
+        write_script(
             &script,
             "#!/bin/sh\nprintf '{\"type\":\"error\",\"message\":\"Rex server refused the profile\"}\\n'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let mut backend = Backend::start(script, fixture.0.join("profile"), false).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !backend.inbox.lock().unwrap().closed {
