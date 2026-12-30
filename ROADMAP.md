@@ -27,7 +27,7 @@ The feature roadmap takes its cues from the official [Rex for Mac actions](https
 | Workspace controls | Move, zoom, and balance panes, plus close-others and floating panes |
 | Activity | Work grouped by session or priority |
 | Hosts and files | Host management, SSH setup guidance, device pairing, paths, and file insertion |
-| Mouse | Divider resizing, tab context actions, and forwarding for terminal programs that request it |
+| Mouse | Forwarding for terminal programs that request it |
 | Lua prompts | Support `rex.ui.input` and `rex.ui.pick` once the client negotiates control API revision 17+ |
 | Settings | Theme picking and import, key sequences and modes, and terminal display preferences |
 

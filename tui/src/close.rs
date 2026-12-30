@@ -20,6 +20,7 @@ const TARGET_FIELDS: [&str; 5] = ["host", "epoch", "session", "window", "pane"];
 pub(crate) enum CloseTarget {
     Session,
     Tab,
+    OtherTabs,
     FocusedPane,
 }
 
@@ -54,6 +55,18 @@ impl CloseDialog {
                 "window",
                 "Open the tab you want to close",
             ),
+            // Rex asks nothing when there is no other tab, which would leave the dialog waiting.
+            CloseTarget::OtherTabs => {
+                if items(&state["windows"]).len() < 2 {
+                    return Err("There are no other tabs to close");
+                }
+                (
+                    "client.tab.close_others",
+                    None,
+                    "window",
+                    "Open the tab you want to keep",
+                )
+            }
             // Rex chooses whether closing the focused pane means closing its tab.
             CloseTarget::FocusedPane => (
                 "client.close",
@@ -301,6 +314,20 @@ mod tests {
             assert_eq!(reply["pane"], "shell");
             assert_eq!(reply["args"]["id"], 6);
         }
+    }
+
+    #[test]
+    fn closing_other_tabs_asks_the_backend_and_needs_another_tab() {
+        let mut state = state();
+        state["windows"] = json!([{"id": "tab"}]);
+        assert_eq!(
+            CloseDialog::start(&state, CloseTarget::OtherTabs, 21).err(),
+            Some("There are no other tabs to close")
+        );
+        state["windows"] = json!([{"id": "tab"}, {"id": "logs"}]);
+        let (_, request) = CloseDialog::start(&state, CloseTarget::OtherTabs, 21).unwrap();
+        assert_eq!(request["action"], "client.tab.close_others");
+        assert_eq!(request["window"], "tab");
     }
 
     #[test]

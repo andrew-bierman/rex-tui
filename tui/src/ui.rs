@@ -3,7 +3,7 @@ use crate::{
     copy_mode::CopyMode,
     input_prompt::InputPrompt,
     items,
-    mouse::{Menu, Target},
+    mouse::{DividerDrag, Menu, TabMenu, Target},
     selection::{Grid, Selection},
     settings::{Action, Chrome, PaneDefaultColors, Panes, Settings, SidebarSide},
     style::{alert, centered, fit, popup, tail},
@@ -194,6 +194,10 @@ pub struct Screen {
     pub selection: Selection,
     pub copy_mode: Option<CopyMode>,
     pub pane_menu: Option<Menu>,
+    pub tab_menu: Option<TabMenu>,
+    pub divider_drag: Option<DividerDrag>,
+    /// Where each drawn tab is, for the mouse.
+    tab_areas: Vec<(Rect, String)>,
     /// A dialog drawn over this screen has the keyboard.
     pub modal: bool,
     selected: usize,
@@ -225,6 +229,9 @@ impl Default for Screen {
             selection: Selection::default(),
             pane_menu: None,
             copy_mode: None,
+            tab_menu: None,
+            divider_drag: None,
+            tab_areas: Vec::new(),
             modal: false,
             selected: 0,
             filter: None,
@@ -603,6 +610,7 @@ impl Screen {
         self.pane_sizes.clear();
         self.pane_grids.clear();
         self.pane_area = Rect::ZERO;
+        self.tab_areas.clear();
         self.sidebar_inner = Rect::ZERO;
         frame.render_widget(Block::new().style(self.settings.chrome.style()), area);
         if area.width < 38 || area.height < 8 {
@@ -644,7 +652,7 @@ impl Screen {
         let [tabs, terminal] =
             Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(work);
         self.pane_area = terminal;
-        draw_tabs(frame, tabs, state, self.settings.chrome, &attention);
+        self.tab_areas = draw_tabs(frame, tabs, state, self.settings.chrome, &attention);
         let panes = items(&state["panes"]);
         if panes.is_empty() {
             self.draw_empty(frame, terminal, state);
@@ -700,6 +708,9 @@ impl Screen {
             }
             frame.set_cursor_position(at);
         }
+        if let Some(drag) = &self.divider_drag {
+            drag.draw(frame, self.settings.chrome);
+        }
         if let Some(prompt) = &self.prompt
             && prompt.is_find()
         {
@@ -737,6 +748,20 @@ impl Screen {
                 self.selection.can_copy(menu.target.id()),
             );
         }
+        if let Some(menu) = &self.tab_menu {
+            menu.draw(frame, state, self.settings.chrome);
+        }
+    }
+
+    /// The tab drawn under `at`, by its ID.
+    pub fn tab_at(&self, at: Position) -> Option<&str> {
+        self.tab_areas
+            .iter()
+            .find_map(|(area, window)| area.contains(at).then_some(window.as_str()))
+    }
+
+    pub fn pane_area(&self) -> Rect {
+        self.pane_area
     }
 
     /// Whether something other than the sidebar or a pane has the keyboard.
@@ -746,6 +771,7 @@ impl Screen {
             || self.prompt.is_some()
             || self.pane_menu.is_some()
             || self.copy_mode.is_some()
+            || self.tab_menu.is_some()
     }
 
     fn hint(&self, action: Action, label: &'static str) -> Option<Hint> {
@@ -1269,7 +1295,7 @@ fn draw_tabs(
     state: &Value,
     chrome: Chrome,
     attention: &Attention<'_>,
-) {
+) -> Vec<(Rect, String)> {
     let active = items(&state["hosts"]["rows"])
         .iter()
         .find(|host| host["active"] == true);
@@ -1300,7 +1326,7 @@ fn draw_tabs(
     let windows = items(&state["windows"]);
     if windows.is_empty() {
         frame.render_widget(Paragraph::new("  No tab selected"), inner);
-        return;
+        return Vec::new();
     }
     let width = usize::from(inner.width);
     // Two columns at each end hold the marks for tabs out of view.
@@ -1345,7 +1371,15 @@ fn draw_tabs(
         spans.push(Span::styled("‹ ", Style::new().bold()));
     }
     let more = end < tabs.len();
-    for tab in tabs.into_iter().take(end).skip(start) {
+    let mut areas = Vec::new();
+    let mut x = inner.x + if start > 0 { 2 } else { 0 };
+    for (tab, window) in tabs.into_iter().zip(windows).take(end).skip(start) {
+        let width = (tab.width() as u16).min(inner.right().saturating_sub(x));
+        areas.push((
+            Rect::new(x, inner.y, width, 1),
+            text(window, "id").to_owned(),
+        ));
+        x += width;
         let style = tab.style;
         spans.extend(tab.spans.into_iter().map(|span| span.patch_style(style)));
     }
@@ -1353,6 +1387,7 @@ fn draw_tabs(
         spans.push(Span::styled(" ›", Style::new().bold()));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+    areas
 }
 
 fn focus_label(sidebar: bool) -> &'static str {
@@ -1416,7 +1451,7 @@ fn pane_rectangle(area: Rect, value: &Value) -> Option<Rect> {
 }
 
 /// A pane's share of `area`, however small.
-fn split_rectangle(area: Rect, value: &Value) -> Option<Rect> {
+pub(crate) fn split_rectangle(area: Rect, value: &Value) -> Option<Rect> {
     let [x, y, width, height] = items(value) else {
         return None;
     };
