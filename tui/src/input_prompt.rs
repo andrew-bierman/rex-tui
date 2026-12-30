@@ -13,7 +13,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 use serde_json::{Value, json};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -196,7 +196,7 @@ impl InputPrompt {
         if self.stale || self.sent {
             return;
         }
-        let input = single_line(input);
+        let input = single_line_cow(input);
         if input.is_empty() {
             return;
         }
@@ -212,6 +212,15 @@ impl InputPrompt {
 
     /// The first grapheme boundary at or after `offset`.
     fn boundary(&self, offset: usize) -> usize {
+        if offset >= self.draft.len() {
+            return self.draft.len();
+        }
+        let bytes = self.draft.as_bytes();
+        if is_ascii_printable_byte(bytes[offset])
+            && (offset == 0 || is_ascii_printable_byte(bytes[offset - 1]))
+        {
+            return offset;
+        }
         self.draft
             .grapheme_indices(true)
             .find_map(|(index, _)| (index >= offset).then_some(index))
@@ -219,6 +228,15 @@ impl InputPrompt {
     }
 
     fn previous(&self) -> usize {
+        if self.cursor == 0 {
+            return 0;
+        }
+        let bytes = self.draft.as_bytes();
+        if is_ascii_printable_byte(bytes[self.cursor - 1])
+            && (self.cursor == 1 || is_ascii_printable_byte(bytes[self.cursor - 2]))
+        {
+            return self.cursor - 1;
+        }
         self.draft[..self.cursor]
             .grapheme_indices(true)
             .next_back()
@@ -226,6 +244,15 @@ impl InputPrompt {
     }
 
     fn next(&self) -> usize {
+        if self.cursor >= self.draft.len() {
+            return self.draft.len();
+        }
+        let bytes = self.draft.as_bytes();
+        if is_ascii_printable_byte(bytes[self.cursor])
+            && (self.cursor + 1 == bytes.len() || is_ascii_printable_byte(bytes[self.cursor + 1]))
+        {
+            return self.cursor + 1;
+        }
         self.cursor
             + self.draft[self.cursor..]
                 .graphemes(true)
@@ -235,6 +262,16 @@ impl InputPrompt {
 
     /// The start of the grapheme holding `offset`, which must not be past the cursor.
     fn grapheme_start(&self, offset: usize) -> usize {
+        if offset == 0 {
+            return 0;
+        }
+        let bytes = self.draft.as_bytes();
+        if offset < self.cursor
+            && is_ascii_printable_byte(bytes[offset])
+            && is_ascii_printable_byte(bytes[offset - 1])
+        {
+            return offset;
+        }
         self.draft[..self.cursor]
             .grapheme_indices(true)
             .take_while(|(index, _)| *index <= offset)
@@ -509,9 +546,21 @@ impl InputPrompt {
     }
 
     fn viewport(&self, width: usize) -> (&str, usize) {
+        if width == 0 {
+            return (&self.draft[self.cursor..], 0);
+        }
+        let prefix = &self.draft[..self.cursor];
+        let tail_start = prefix.len().saturating_sub(width - 1);
+        if prefix.as_bytes()[tail_start..]
+            .iter()
+            .all(|&byte| is_ascii_printable_byte(byte))
+            && (tail_start == 0 || is_ascii_printable_byte(prefix.as_bytes()[tail_start - 1]))
+        {
+            return (&self.draft[tail_start..], self.cursor - tail_start);
+        }
         let mut left = self.cursor;
         let mut column = 0;
-        for (index, grapheme) in self.draft[..self.cursor].grapheme_indices(true).rev() {
+        for (index, grapheme) in prefix.grapheme_indices(true).rev() {
             let next = column + grapheme.width();
             if next >= width {
                 break;
@@ -523,13 +572,28 @@ impl InputPrompt {
     }
 }
 
+#[inline]
+fn is_ascii_printable_byte(byte: u8) -> bool {
+    (0x20..=0x7e).contains(&byte)
+}
+
 fn connected(state: &Value) -> bool {
     state["connected"] == true
         && state["terminal"]["connected"] == true
         && state["hosts"]["pending"] != true
 }
 
+fn single_line_cow(input: &str) -> Cow<'_, str> {
+    if input.bytes().all(is_ascii_printable_byte) {
+        return Cow::Borrowed(input);
+    }
+    Cow::Owned(single_line(input))
+}
+
 fn single_line(input: &str) -> String {
+    if input.bytes().all(is_ascii_printable_byte) {
+        return input.to_owned();
+    }
     input
         .chars()
         .filter_map(|character| match character {

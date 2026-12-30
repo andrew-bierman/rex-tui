@@ -10,15 +10,32 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+#[inline]
+fn is_ascii_printable(text: &str) -> bool {
+    text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
 /// Shortens `text` to at most `cells` columns, marking a cut with `…`.
 pub(crate) fn fit(text: &str, cells: usize) -> String {
+    if is_ascii_printable(text) {
+        if text.len() <= cells {
+            return text.to_owned();
+        }
+        let Some(room) = cells.checked_sub(1) else {
+            return String::new();
+        };
+        let mut result = String::with_capacity(room + '…'.len_utf8());
+        result.push_str(&text[..room]);
+        result.push('…');
+        return result;
+    }
     if text.width() <= cells {
         return text.to_owned();
     }
     let Some(room) = cells.checked_sub(1) else {
         return String::new();
     };
-    let mut result = String::new();
+    let mut result = String::with_capacity(text.len().min(room.saturating_mul(4)) + '…'.len_utf8());
     let mut used = 0;
     for grapheme in text.graphemes(true) {
         used += grapheme.width();
@@ -33,6 +50,9 @@ pub(crate) fn fit(text: &str, cells: usize) -> String {
 
 /// The end of `text` that fits in `cells`, for a field typed at its end.
 pub(crate) fn tail(text: &str, cells: usize) -> &str {
+    if is_ascii_printable(text) {
+        return &text[text.len().saturating_sub(cells)..];
+    }
     let mut start = text.len();
     let mut used = 0;
     for (index, grapheme) in text.grapheme_indices(true).rev() {
@@ -96,6 +116,8 @@ mod tests {
         assert_eq!(fit("hello world", 5), "hell…");
         assert_eq!(fit("hello", 1), "…");
         assert_eq!(fit("hello", 0), "");
+        assert_eq!(fit("世界abc", 5), "世界…");
+        assert_eq!(fit("e\u{0301}fg", 2), "e\u{0301}…");
     }
 
     #[test]
@@ -103,6 +125,7 @@ mod tests {
         assert_eq!(tail("abcdef", 4), "cdef");
         assert_eq!(tail("abc", 5), "abc");
         assert_eq!(tail("abc", 0), "");
+        assert_eq!(tail("a世界b", 3), "界b");
     }
 
     #[test]

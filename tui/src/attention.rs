@@ -28,37 +28,69 @@ pub(crate) struct TabReport<'a> {
     pub observed: bool,
 }
 
+enum ConnectedHosts<'a> {
+    Small(&'a [Value]),
+    Map(HashMap<&'a str, u64>),
+}
+
+impl<'a> ConnectedHosts<'a> {
+    fn from_hosts(hosts: &'a [Value]) -> Self {
+        if hosts.len() <= 8 {
+            Self::Small(hosts)
+        } else {
+            Self::Map(
+                hosts
+                    .iter()
+                    .filter(|host| host["connected"] == true)
+                    .filter_map(|host| Some((text(host, "id"), host["epoch"].as_u64()?)))
+                    .collect(),
+            )
+        }
+    }
+
+    fn has_epoch(&self, host_id: &str, epoch: u64) -> bool {
+        match self {
+            Self::Small(hosts) => hosts
+                .iter()
+                .rev()
+                .find(|host| host["connected"] == true && text(host, "id") == host_id)
+                .and_then(|host| host["epoch"].as_u64())
+                .is_some_and(|current| current == epoch),
+            Self::Map(map) => map.get(host_id) == Some(&epoch),
+        }
+    }
+}
+
 pub(crate) fn reported_tabs(state: &Value) -> impl Iterator<Item = TabReport<'_>> {
-    let connected: HashMap<_, _> = items(&state["hosts"]["rows"])
-        .iter()
-        .filter(|host| host["connected"] == true)
-        .filter_map(|host| Some((text(host, "id"), host["epoch"].as_u64()?)))
-        .collect();
-    items(&state["activity"]["rows"])
-        .iter()
-        .filter_map(move |row| {
-            let scope = (text(row, "host"), text(row, "session"), text(row, "window"));
-            let epoch = row["epoch"].as_u64()?;
-            if scope.0.is_empty()
-                || scope.1.is_empty()
-                || scope.2.is_empty()
-                || connected.get(scope.0) != Some(&epoch)
-            {
-                return None;
-            }
-            Some(TabReport {
-                scope,
-                epoch,
-                activity_epoch: row["activityEpoch"].as_u64(),
-                status: match text(row, "state") {
-                    "blocked" => Some(Status::Blocked),
-                    "error" => Some(Status::Error),
-                    _ => None,
-                },
-                muted: row["muted"] == true,
-                observed: row["age"]["reported"] == false,
-            })
+    let activity_rows = items(&state["activity"]["rows"]);
+    let connected = if activity_rows.is_empty() {
+        ConnectedHosts::Small(&[])
+    } else {
+        ConnectedHosts::from_hosts(items(&state["hosts"]["rows"]))
+    };
+    activity_rows.iter().filter_map(move |row| {
+        let scope = (text(row, "host"), text(row, "session"), text(row, "window"));
+        let epoch = row["epoch"].as_u64()?;
+        if scope.0.is_empty()
+            || scope.1.is_empty()
+            || scope.2.is_empty()
+            || !connected.has_epoch(scope.0, epoch)
+        {
+            return None;
+        }
+        Some(TabReport {
+            scope,
+            epoch,
+            activity_epoch: row["activityEpoch"].as_u64(),
+            status: match text(row, "state") {
+                "blocked" => Some(Status::Blocked),
+                "error" => Some(Status::Error),
+                _ => None,
+            },
+            muted: row["muted"] == true,
+            observed: row["age"]["reported"] == false,
         })
+    })
 }
 
 #[derive(Default)]
@@ -109,7 +141,7 @@ impl<'a> Attention<'a> {
     }
 
     pub(crate) fn next(&self, state: &Value) -> Option<Value> {
-        if state["hosts"]["pending"] == true {
+        if state["hosts"]["pending"] == true || self.tabs.is_empty() {
             return None;
         }
         let current = (
@@ -117,12 +149,25 @@ impl<'a> Attention<'a> {
             text(state, "session"),
             text(state, "window"),
         );
-        let mut tabs: Vec<_> = self.tabs.iter().collect();
-        tabs.sort_unstable_by_key(|(scope, (status, _))| (*status, **scope));
-        let index = tabs.iter().position(|(scope, _)| **scope == current);
-        let (&(host, session, window), &(_, epoch)) = tabs
-            .get(index.map_or(0, |index| (index + 1) % tabs.len()))
-            .copied()?;
+        let current_key = self
+            .tabs
+            .get(&current)
+            .map(|&(status, _)| (status, current));
+        let mut first: Option<((Status, Scope<'_>), u64)> = None;
+        let mut after: Option<((Status, Scope<'_>), u64)> = None;
+        for (&scope, &(status, epoch)) in &self.tabs {
+            let key = (status, scope);
+            if first.as_ref().is_none_or(|(best, _)| key < *best) {
+                first = Some((key, epoch));
+            }
+            if let Some(current_key) = current_key
+                && key > current_key
+                && after.as_ref().is_none_or(|(best, _)| key < *best)
+            {
+                after = Some((key, epoch));
+            }
+        }
+        let ((_, (host, session, window)), epoch) = after.or(first)?;
         if (host, session, window) == current {
             return None;
         }
@@ -179,5 +224,35 @@ mod tests {
         assert_eq!(attention.next(&active).unwrap()["args"]["window"], "broken");
         state["hosts"]["pending"] = json!(true);
         assert!(Attention::from_state(&state).next(&state).is_none());
+    }
+
+    #[test]
+    fn large_host_roster_and_wrap_around_navigation_match_sorted_order() {
+        let hosts: Vec<_> = (0..12)
+            .map(|i| json!({"id": format!("h{i:02}"), "connected": true, "epoch": i + 1}))
+            .collect();
+        let state = json!({
+            "host": "h09", "session": "s", "window": "err",
+            "hosts": {"rows": hosts},
+            "activity": {"rows": [
+                {"host": "h09", "session": "s", "window": "err", "epoch": 10, "state": "error"},
+                {"host": "h02", "session": "s", "window": "blk", "epoch": 3, "state": "blocked"},
+                {"host": "h05", "session": "s", "window": "err2", "epoch": 6, "state": "error"},
+                {"host": "h02", "session": "s", "window": "stale", "epoch": 99, "state": "blocked"}
+            ]}
+        });
+        let attention = Attention::from_state(&state);
+        assert_eq!(attention.count("h02", ""), 1);
+        // Wraps from the last error tab back to the first blocked tab.
+        assert_eq!(attention.next(&state).unwrap()["host"], "h02");
+        // Single active attention tab returns None rather than navigating to itself.
+        let single = json!({
+            "host": "h02", "session": "s", "window": "blk",
+            "hosts": {"rows": [{"id": "h02", "connected": true, "epoch": 3}]},
+            "activity": {"rows": [
+                {"host": "h02", "session": "s", "window": "blk", "epoch": 3, "state": "blocked"}
+            ]}
+        });
+        assert!(Attention::from_state(&single).next(&single).is_none());
     }
 }
