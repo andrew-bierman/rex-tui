@@ -58,15 +58,33 @@ pub fn restart(binary: std::path::PathBuf, args: &[std::ffi::OsString]) -> anyho
     }
 }
 
+/// Writes an executable script from a child process. Writing it here would let a test
+/// forking on another thread inherit the write handle, and running the script then fails
+/// with "Text file busy".
+#[cfg(all(test, unix))]
+pub fn write_script(path: &std::path::Path, body: &str) {
+    use std::io::Write;
+
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = writer.stdin.take().unwrap();
+    input.write_all(body.as_bytes()).unwrap();
+    drop(input);
+    assert!(writer.wait().unwrap().success());
+}
+
 /// A private executable fixture, never the installed CLI.
 #[cfg(test)]
 pub fn fake_rex(path: &std::path::Path, reply: &str) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(
+        write_script(
             path,
-            format!(
+            &format!(
                 r#"#!/bin/sh
 [ "$*" = "--autostart=false version --json" ] || exit 1
 [ -z "$REX_SERVER" ] || exit 2
@@ -74,9 +92,7 @@ echo 'private diagnostic' >&2
 echo '{reply}'
 "#
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         true
     }
     #[cfg(windows)]
