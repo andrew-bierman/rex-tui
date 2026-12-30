@@ -1,4 +1,4 @@
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use base64::engine::general_purpose::STANDARD;
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use serde_json::{Value, json};
@@ -52,13 +52,16 @@ struct Gesture {
 }
 
 impl Gesture {
-    fn pane<'a>(&self, state: &'a Value) -> Option<&'a Value> {
-        if state["connected"] != true
-            || state["hosts"]["pending"] == true
-            || SCOPE_FIELDS
+    fn matches_scope(&self, state: &Value) -> bool {
+        state["connected"] == true
+            && state["hosts"]["pending"] != true
+            && SCOPE_FIELDS
                 .iter()
-                .any(|field| state[*field] != self.target[*field])
-        {
+                .all(|field| state[*field] == self.target[*field])
+    }
+
+    fn pane<'a>(&self, state: &'a Value) -> Option<&'a Value> {
+        if !self.matches_scope(state) {
             return None;
         }
         items(&state["panes"]).iter().find(|pane| {
@@ -146,6 +149,16 @@ impl Selection {
             let Some(grid) = grids.iter().find(|grid| grid.area.contains(at)) else {
                 return self.reconcile(state, grids, false).into_iter().collect();
             };
+            if state["connected"] != true
+                || state["hosts"]["pending"] == true
+                || !items(&state["panes"]).iter().any(|pane| {
+                    pane["pane"] == grid.pane
+                        && pane["terminal"]["generation"] == grid.generation
+                        && pane["terminal"]["connected"] == true
+                })
+            {
+                return Vec::new();
+            }
             let mut target = targeted(state, "selection");
             target["pane"] = json!(grid.pane);
             let gesture = Gesture {
@@ -159,9 +172,6 @@ impl Selection {
                 at,
                 reverse: false,
             };
-            if gesture.pane(state).is_none() {
-                return Vec::new();
-            }
             self.revision += 1;
             let request = gesture.request("down", self.revision);
             self.gesture = Some(gesture);
@@ -220,11 +230,12 @@ impl Selection {
     pub fn highlights(&self, state: &Value, pane: &Value) -> bool {
         self.gesture.as_ref().is_some_and(|gesture| {
             pane["pane"] == gesture.grid.pane
-                && gesture.pane(state).is_some()
                 && pane["terminal"]["generation"] == gesture.grid.generation
+                && pane["terminal"]["connected"] == true
                 && pane["frame"]["selection_revision"]
                     .as_u64()
                     .is_some_and(|revision| revision >= gesture.first_revision)
+                && gesture.matches_scope(state)
         })
     }
 
@@ -272,7 +283,13 @@ impl Selection {
 }
 
 pub(crate) fn write_clipboard(output: &mut impl Write, text: &str) -> io::Result<()> {
-    write!(output, "\x1b]52;c;{}\x1b\\", STANDARD.encode(text))?;
+    output.write_all(b"\x1b]52;c;")?;
+    {
+        let mut encoder = base64::write::EncoderWriter::new(&mut *output, &STANDARD);
+        encoder.write_all(text.as_bytes())?;
+        encoder.finish()?;
+    }
+    output.write_all(b"\x1b\\")?;
     output.flush()
 }
 
@@ -305,6 +322,7 @@ impl Drop for MouseCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
 
     fn fixture() -> (Value, Vec<Grid>) {
         let state = json!({
@@ -354,6 +372,17 @@ mod tests {
             (request["x"].as_u64(), request["y"].as_u64()),
             (Some(11), Some(4))
         );
+    }
+
+    #[test]
+    fn write_clipboard_streams_osc52_base64_payload() {
+        let mut output = Vec::new();
+        write_clipboard(&mut output, "hello 界\n").unwrap();
+        assert_eq!(output, b"\x1b]52;c;aGVsbG8g55WMCg==\x1b\\");
+
+        let mut empty = Vec::new();
+        write_clipboard(&mut empty, "").unwrap();
+        assert_eq!(empty, b"\x1b]52;c;\x1b\\");
     }
 
     #[test]

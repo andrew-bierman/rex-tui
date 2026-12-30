@@ -12,6 +12,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Position;
 use serde_json::{Value, json};
 
+const COPY_SCOPE: [&str; 5] = ["host", "epoch", "session", "window", "pane"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Visual {
     Char,
@@ -44,12 +46,9 @@ impl CopyMode {
         let grid = grids
             .iter()
             .find(|grid| state["pane"] == grid.pane.as_str())
-            .ok_or(UNAVAILABLE)?
-            .clone();
-        let mut target = targeted(state, "selection");
-        target["pane"] = json!(grid.pane);
+            .ok_or(UNAVAILABLE)?;
         // Start where the shell's cursor is, or bottom left when it is scrolled out of view.
-        let shell = pane_of(state, &grid).and_then(|pane| {
+        let shell = pane_of(state, grid).and_then(|pane| {
             let at = items(&pane["frame"]["cursor"]);
             Some(Position::new(
                 u16::try_from(at.first()?.as_u64()?).ok()?,
@@ -60,8 +59,10 @@ impl CopyMode {
         let cursor = shell.map_or(Position::new(0, area.height - 1), |at| {
             Position::new(at.x.min(area.width - 1), at.y.min(area.height - 1))
         });
+        let mut target = targeted(state, "selection");
+        target["pane"] = json!(grid.pane);
         Ok(Self {
-            grid,
+            grid: grid.clone(),
             target,
             cursor,
             visual: None,
@@ -74,7 +75,7 @@ impl CopyMode {
     pub fn active(&self, state: &Value, grids: &[Grid]) -> bool {
         state["connected"] == true
             && state["hosts"]["pending"] != true
-            && ["host", "epoch", "session", "window", "pane"]
+            && COPY_SCOPE
                 .iter()
                 .all(|key| state[*key] == self.target[*key])
             && grids.contains(&self.grid)
@@ -385,5 +386,61 @@ mod tests {
         grids[0].area.width = 10;
         assert!(!mode.active(&state, &grids));
         assert!(CopyMode::enter(&state, &[]).is_err());
+    }
+
+    #[test]
+    fn motion_shortcuts_visual_toggle_and_cancel_yank_work() {
+        let (state, grids) = fixture();
+        let mut selection = Selection::default();
+        let mut mode = CopyMode::enter(&state, &grids).unwrap();
+
+        // Home/End/0/$/g/G move the cursor within the grid bounds.
+        press(&mut mode, &mut selection, KeyCode::Char('0'));
+        assert_eq!(mode.cursor(&grids), Some(Position::new(30, 7)));
+        press(&mut mode, &mut selection, KeyCode::Char('$'));
+        assert_eq!(mode.cursor(&grids), Some(Position::new(49, 7)));
+        press(&mut mode, &mut selection, KeyCode::Char('g'));
+        assert_eq!(mode.cursor(&grids), Some(Position::new(49, 2)));
+        press(&mut mode, &mut selection, KeyCode::Char('G'));
+        assert_eq!(mode.cursor(&grids), Some(Position::new(49, 7)));
+
+        // Ctrl+u / Ctrl+d scroll half a viewport.
+        let Step::Send(up) = mode.key(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            &mut selection,
+        ) else {
+            panic!("Ctrl+u should send scroll");
+        };
+        assert_eq!(phases(&up), ["scroll"]);
+        assert_eq!(up[0]["lines"], -3);
+        let Step::Send(down) = mode.key(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+            &mut selection,
+        ) else {
+            panic!("Ctrl+d should send scroll");
+        };
+        assert_eq!(phases(&down), ["scroll"]);
+        assert_eq!(down[0]["lines"], 3);
+
+        // Pressing v twice toggles selection off cleanly.
+        assert_eq!(
+            phases(&press(&mut mode, &mut selection, KeyCode::Char('v'))),
+            ["mark", "extend"]
+        );
+        assert_eq!(
+            phases(&press(&mut mode, &mut selection, KeyCode::Char('v'))),
+            ["clear"]
+        );
+
+        // Esc while awaiting yank clears visual selection instead of exiting copy mode.
+        press(&mut mode, &mut selection, KeyCode::Char('y'));
+        let Step::Send(cleared) = mode.key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut selection,
+        ) else {
+            panic!("Esc during yank should clear visual selection");
+        };
+        assert_eq!(phases(&cleared), ["clear"]);
+        assert!(mode.copied(&state).is_none());
     }
 }
