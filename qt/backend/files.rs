@@ -276,24 +276,34 @@ impl Files {
                     problem: String::new(),
                 });
                 out.commands.push(self.read()?);
-                if settings.terminal.show_recent_paths {
-                    let b = self.browser.as_mut().unwrap();
-                    if let Some(paths) = settings.recent_paths.get(endpoint) {
-                        b.rows=paths.iter().filter(|p| !go||p.directory).map(|p|json!({"label":p.path,"path":p.path,"directory":p.directory,"recent":true})).collect();
-                    }
+                if settings.terminal.show_recent_paths
+                    && let Some(b) = self.browser.as_mut()
+                    && let Some(paths) = settings.recent_paths.get(endpoint)
+                {
+                    b.rows = paths
+                        .iter()
+                        .filter(|p| !go || p.directory)
+                        .map(|p| json!({"label":p.path,"path":p.path,"directory":p.directory,"recent":true}))
+                        .collect();
                 }
             }
             "directory.edit" => {
                 self.match_browser(&target, endpoint)?;
-                self.browser.as_mut().unwrap().edited = true;
-                self.browser.as_mut().unwrap().text =
-                    request["text"].as_str().context("Missing path.")?.into();
+                let b = self
+                    .browser
+                    .as_mut()
+                    .context("Directory browser is not open.")?;
+                b.edited = true;
+                b.text = request["text"].as_str().context("Missing path.")?.into();
                 out.commands.push(self.read()?);
             }
             "directory.choose" => {
                 self.state(model, settings, endpoint);
                 self.match_browser(&target, endpoint)?;
-                let b = self.browser.as_ref().unwrap();
+                let b = self
+                    .browser
+                    .as_ref()
+                    .context("Directory browser is not open.")?;
                 let path = request["path"].as_str().context("Missing chosen path.")?;
                 let row = b
                     .rows
