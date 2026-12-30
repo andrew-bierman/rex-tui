@@ -104,7 +104,7 @@ def main():
                                 " while time.monotonic()<deadline:\n"
                                 "  if select.select([0],[],[],.1)[0]:\n"
                                 "   data+=os.read(0,1024); last=time.monotonic()\n"
-                                "  elif data and time.monotonic()-last>.5: break\n"
+                                "  elif data.endswith(b\'\\x1b[118;6:3u\'): break\n"
                                 "finally:\n"
                                 " os.write(1,b'\\x1b[<u')\n"
                                 " termios.tcsetattr(0,termios.TCSANOW,old)\n"
