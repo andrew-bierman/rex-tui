@@ -232,15 +232,25 @@ mod tests {
 
     #[tokio::test]
     async fn old_missing_and_refusing_rex_never_start_or_retry() {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
         let rex = root.join("rex");
         let ssh = root.join("ssh");
         let log = root.join("attempts");
+        // Written from a child process: writing it here would let a test forking on another
+        // thread inherit the write handle, and running it then fails with "Text file busy".
         let script = |path: &std::path::Path, body: &str| {
-            std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            use std::io::Write;
+            let mut writer = std::process::Command::new("sh")
+                .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+                .arg(path)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = writer.stdin.take().unwrap();
+            writeln!(input, "#!/bin/sh\n{body}").unwrap();
+            drop(input);
+            assert!(writer.wait().unwrap().success());
         };
         script(
             &rex,
