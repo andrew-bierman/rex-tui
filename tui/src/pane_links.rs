@@ -37,24 +37,62 @@ struct Link {
     columns: usize,
 }
 
-fn visible_links<'a>(pane: &'a Value, grid: &'a Grid) -> impl Iterator<Item = Link> + 'a {
+#[derive(Clone, Copy)]
+struct LinkRef<'a> {
+    uri: &'a str,
+    start: usize,
+    end: usize,
+    columns: usize,
+}
+
+impl LinkRef<'_> {
+    fn to_owned(self) -> Link {
+        Link {
+            uri: self.uri.to_owned(),
+            start: self.start,
+            end: self.end,
+            columns: self.columns,
+        }
+    }
+
+    fn matches(&self, owned: &Link) -> bool {
+        self.start == owned.start
+            && self.end == owned.end
+            && self.columns == owned.columns
+            && self.uri == owned.uri
+    }
+}
+
+fn visible_link_refs<'a>(
+    pane: &'a Value,
+    grid: &'a Grid,
+) -> impl Iterator<Item = LinkRef<'a>> + 'a {
     let snapshot = &pane["frame"];
     let width = usize::from(grid.area.width);
     let height = usize::from(grid.area.height);
-    items(&snapshot["links"]).iter().filter_map(move |item| {
-        let uri = item["uri"].as_str().filter(|uri| web_url(uri))?;
-        let start = usize::try_from(item["start"].as_u64()?).ok()?;
-        let end = usize::try_from(item["end"].as_u64()?).ok()?;
+    let dims = (|| -> Option<(usize, usize)> {
         let columns = usize::from(u16::try_from(snapshot["cols"].as_u64()?).ok()?);
         let rows = usize::from(u16::try_from(snapshot["rows"].as_u64()?).ok()?);
-        if width == 0 || height == 0 || start > end || end >= columns * rows || columns < width {
+        (width > 0 && height > 0 && columns >= width).then_some((columns, rows))
+    })();
+    let entries = if dims.is_some() {
+        items(&snapshot["links"])
+    } else {
+        &[]
+    };
+    entries.iter().filter_map(move |item| {
+        let (columns, rows) = dims?;
+        let start = usize::try_from(item["start"].as_u64()?).ok()?;
+        let end = usize::try_from(item["end"].as_u64()?).ok()?;
+        if start > end || end >= columns * rows {
             return None;
         }
+        let uri = item["uri"].as_str().filter(|uri| web_url(uri))?;
         let first = start / columns;
         let visible = (first..=(end / columns).min(height - 1))
             .any(|row| start.max(row * columns) <= end.min(row * columns + width - 1));
-        visible.then(|| Link {
-            uri: uri.into(),
+        visible.then_some(LinkRef {
+            uri,
             start,
             end,
             columns,
@@ -62,13 +100,14 @@ fn visible_links<'a>(pane: &'a Value, grid: &'a Grid) -> impl Iterator<Item = Li
     })
 }
 
-fn link_at(pane: &Value, grid: &Grid, at: Position) -> Option<Link> {
+fn link_at<'a>(pane: &'a Value, grid: &'a Grid, at: Position) -> Option<LinkRef<'a>> {
     if !grid.area.contains(at) {
         return None;
     }
-    visible_links(pane, grid).find(|link| {
-        let index =
-            usize::from(at.y - grid.area.y) * link.columns + usize::from(at.x - grid.area.x);
+    let dx = usize::from(at.x - grid.area.x);
+    let dy = usize::from(at.y - grid.area.y);
+    visible_link_refs(pane, grid).find(|link| {
+        let index = dy * link.columns + dx;
         (link.start..=link.end).contains(&index)
     })
 }
@@ -119,7 +158,7 @@ impl LinkClick {
                     .find(|grid| grid.area.contains(at))
                     .and_then(|grid| {
                         let target = Target::for_grid(state, grid.clone())?;
-                        let link = link_at(target.pane(state)?, grid, at)?;
+                        let link = link_at(target.pane(state)?, grid, at)?.to_owned();
                         Some(Click {
                             target,
                             grid: grid.clone(),
@@ -136,7 +175,7 @@ impl LinkClick {
                     return None;
                 }
                 let current = link_at(click.target.pane(state)?, &click.grid, at)?;
-                (current == click.link).then_some(current.uri)
+                current.matches(&click.link).then(|| current.uri.to_owned())
             })),
             MouseEventKind::Drag(_) => {
                 self.held = true;
@@ -168,7 +207,9 @@ impl Picker {
             .find(|grid| state["pane"] == grid.pane)?
             .clone();
         let target = Target::for_grid(state, grid.clone())?;
-        let links: Vec<_> = visible_links(target.pane(state)?, &grid).collect();
+        let links: Vec<_> = visible_link_refs(target.pane(state)?, &grid)
+            .map(LinkRef::to_owned)
+            .collect();
         (!links.is_empty()).then_some(Self {
             target,
             grid,
@@ -196,7 +237,7 @@ impl Picker {
                 if self.target.selected(state)
                     && self.target.visible(state, grids)
                     && self.target.pane(state).is_some_and(|pane| {
-                        visible_links(pane, &self.grid).any(|link| &link == current)
+                        visible_link_refs(pane, &self.grid).any(|link| link.matches(current))
                     })
                 {
                     return Pick::Open(current.uri.clone());
@@ -218,24 +259,18 @@ impl Picker {
         let block = popup(chrome, " Pane links ", bounds.width);
         let columns = usize::from(block.inner(bounds).width);
         let start = self.cursor.saturating_add(1).saturating_sub(count);
-        let lines = self
-            .links
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(count)
-            .map(|(index, link)| {
-                let selected = index == self.cursor;
-                let marker = if selected { "›" } else { " " };
-                let row = fit(&format!("{marker} {}", link.uri), columns);
-                if selected {
-                    Line::styled(format!("{row:<columns$}"), chrome.selection())
-                } else {
-                    Line::raw(row)
-                }
-            })
-            .chain([Line::from("↑↓ Choose  Enter Open  Esc Close").bold()])
-            .collect::<Vec<_>>();
+        let mut lines = Vec::with_capacity(count + 1);
+        for (index, link) in self.links.iter().enumerate().skip(start).take(count) {
+            let selected = index == self.cursor;
+            let marker = if selected { "›" } else { " " };
+            let row = fit(&format!("{marker} {}", link.uri), columns);
+            lines.push(if selected {
+                Line::styled(format!("{row:<columns$}"), chrome.selection())
+            } else {
+                Line::raw(row)
+            });
+        }
+        lines.push(Line::from("↑↓ Choose  Enter Open  Esc Close").bold());
         frame.render_widget(Clear, bounds);
         frame.render_widget(Paragraph::new(lines).block(block), bounds);
     }
