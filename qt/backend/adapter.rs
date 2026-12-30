@@ -3,18 +3,15 @@
 //! license to deliver an old input event to a newly selected pane.
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use ghostty_vt::style::Underline;
 use rex_rune::{
     connection::{Command, Connection, HostCommand, HostConnection, HostModel, activity::TERMINAL},
-    terminal::{CursorShape, Frame},
+    terminal::{Cell, CursorShape, Frame},
 };
 use rexrs::api::session;
 use serde::Deserialize;
-use serde_json::{Value, json};
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-    sync::Arc,
-};
+use serde_json::{Map, Value, json};
+use std::{borrow::Cow, collections::HashMap, path::PathBuf, sync::Arc};
 
 pub const VERSION: u64 = 3;
 
@@ -399,7 +396,6 @@ impl Adapter {
                     .try_send(crate::terminal::command(request)?)?;
             }
             "key" | "paste" | "resize" => {
-                let op = request["op"].as_str().expect("checked op");
                 let connection = self.connection(&model, request, op == "resize")?;
                 let command = match op {
                     "key" => {
@@ -433,13 +429,15 @@ impl Adapter {
     /// Snapshot a bounded copy of host state, without serializing under its lock.
     pub fn state(&mut self, model: &HostModel) -> Value {
         let window = model.display_window();
-        let visible: HashSet<_> = window
-            .into_iter()
-            .flat_map(visible_terminals)
-            .filter_map(|block| block.block_id.as_deref())
-            .collect();
-        self.frames
-            .retain(|pane, _| visible.contains(pane.as_str()));
+        if !self.frames.is_empty() {
+            match window {
+                Some(window) => self.frames.retain(|pane, _| {
+                    visible_terminals(window)
+                        .any(|block| block.block_id.as_deref() == Some(pane.as_str()))
+                }),
+                None => self.frames.clear(),
+            }
+        }
         if self.pane.as_deref() == window.and_then(|w| w.focused_block_id.as_deref()) {
             self.pane = None;
         }
@@ -453,19 +451,37 @@ impl Adapter {
             self.terminal_value(model, &t.pane)
         });
         let windows = model.display_view().map_or_else(Vec::new, |v| {
-            v.windows.iter().filter_map(|w| {
-            Some(json!({"id":w.window_id.as_ref()?,"label":crate::hosts::tab_title(model,w,self.settings.generated_titles),"user_label":w.label.as_deref().unwrap_or("")}))
-        }).collect()
+            let mut out = Vec::with_capacity(v.windows.len());
+            for w in &v.windows {
+                if let Some(id) = w.window_id.as_ref() {
+                    out.push(json!({
+                        "id": id,
+                        "label": crate::hosts::tab_title(model, w, self.settings.generated_titles),
+                        "user_label": w.label.as_deref().unwrap_or("")
+                    }));
+                }
+            }
+            out
         });
         let (panes, dividers) = window.map_or_else(|| (Vec::new(), Vec::new()), |window| {
             let (placements, dividers) = rex_rune::layout::placements(window, None);
-            let panes = placements.into_iter().filter_map(|placement| {
-                let block = visible_terminals(window).find(|b| b.block_id.as_ref() == Some(&placement.block))?;
-                let (terminal, frame) = self.terminal_value(model, &placement.block);
-                Some(json!({"id":placement.block,"label":pane_title(model,block,self.settings.generated_titles),"user_label":block.label,
+            let mut panes = Vec::with_capacity(placements.len());
+            for placement in placements {
+                let Some(block) =
+                    visible_terminals(window).find(|b| b.block_id.as_ref() == Some(&placement.block))
+                else {
+                    continue;
+                };
+                let (terminal, pane_frame) =
+                    if target.as_ref().is_some_and(|t| t.pane == placement.block) {
+                        (terminal_state.clone(), frame.clone())
+                    } else {
+                        self.terminal_value(model, &placement.block)
+                    };
+                panes.push(json!({"id":placement.block,"label":pane_title(model,block,self.settings.generated_titles),"user_label":block.label,
                     "session":model.selected,"window":window.window_id,"pane":placement.block,
-                    "rect":placement.rect,"terminal":terminal,"frame":frame}))
-            }).collect();
+                    "rect":placement.rect,"terminal":terminal,"frame":pane_frame}));
+            }
             let dividers = dividers.into_iter().map(|d| json!({"before":d.before,"after":d.after,
                 "horizontal":d.horizontal,"rect":d.rect,"ratio":d.ratio})).collect();
             (panes, dividers)
@@ -514,24 +530,56 @@ impl Adapter {
     }
 }
 
-fn frame_value(frame: &Frame, color_roles: bool) -> Value {
-    let cells = frame.cells.iter().take(usize::from(frame.rows)).map(|row| row.iter().map(|c| {
-        json!({"text":c.text,"spacer_tail":c.spacer_tail,"fg":c.fg,"bg":c.bg,
-            "bold":c.style.bold,"italic":c.style.italic,"faint":c.style.faint,
-            "invisible":c.style.invisible,"underline":format!("{:?}",c.style.underline).to_lowercase(),
-            "strikethrough":c.style.strikethrough,"overline":c.style.overline,
-            "underline_color":c.underline_color})
-    }).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let mut links = Vec::new();
-    let mut index = 0;
-    while index < usize::from(frame.cols) * usize::from(frame.rows) {
-        if let Some(link) = frame.link_at(index) {
-            index = link.end.saturating_add(1).max(index + 1);
-            links.push(json!({"uri":link.uri,"start":link.start,"end":link.end}));
-        } else {
-            index += 1;
-        }
+fn underline_name(underline: Underline) -> Cow<'static, str> {
+    match underline {
+        Underline::None => Cow::Borrowed("none"),
+        Underline::Single => Cow::Borrowed("single"),
+        Underline::Double => Cow::Borrowed("double"),
+        Underline::Curly => Cow::Borrowed("curly"),
+        Underline::Dotted => Cow::Borrowed("dotted"),
+        Underline::Dashed => Cow::Borrowed("dashed"),
+        other => Cow::Owned(format!("{other:?}").to_lowercase()),
     }
+}
+
+fn cell_value(c: &Cell) -> Value {
+    let mut map = Map::new();
+    map.insert("text".into(), Value::String(c.text.clone()));
+    map.insert("spacer_tail".into(), Value::Bool(c.spacer_tail));
+    map.insert("fg".into(), Value::from(c.fg));
+    map.insert("bg".into(), Value::from(c.bg));
+    map.insert("bold".into(), Value::Bool(c.style.bold));
+    map.insert("italic".into(), Value::Bool(c.style.italic));
+    map.insert("faint".into(), Value::Bool(c.style.faint));
+    map.insert("invisible".into(), Value::Bool(c.style.invisible));
+    map.insert(
+        "underline".into(),
+        Value::String(underline_name(c.style.underline).into_owned()),
+    );
+    map.insert("strikethrough".into(), Value::Bool(c.style.strikethrough));
+    map.insert("overline".into(), Value::Bool(c.style.overline));
+    map.insert(
+        "underline_color".into(),
+        c.underline_color.map_or(Value::Null, Value::from),
+    );
+    Value::Object(map)
+}
+
+fn frame_value(frame: &Frame, color_roles: bool) -> Value {
+    let row_count = usize::from(frame.rows).min(frame.cells.len());
+    let mut cells = Vec::with_capacity(row_count);
+    for row in frame.cells.iter().take(row_count) {
+        let mut out_row = Vec::with_capacity(row.len());
+        for cell in row {
+            out_row.push(cell_value(cell));
+        }
+        cells.push(Value::Array(out_row));
+    }
+    let links: Vec<Value> = frame
+        .links()
+        .into_iter()
+        .map(|link| json!({"uri": link.uri, "start": link.start, "end": link.end}))
+        .collect();
     let images = frame
         .images
         .iter()
@@ -558,23 +606,17 @@ fn frame_value(frame: &Frame, color_roles: bool) -> Value {
     if color_roles {
         // One ASCII digit per cell. Bits describe the logical foreground and
         // background defaults, then inverse video in the highest bit.
-        let rows = frame
-            .cells
-            .iter()
-            .take(usize::from(frame.rows))
-            .map(|row| {
-                row.iter()
-                    .map(|cell| {
-                        let [fg, bg] = cell.default_colors;
-                        char::from(
-                            b'0' + u8::from(fg)
-                                + 2 * u8::from(bg)
-                                + 4 * u8::from(cell.style.inverse),
-                        )
-                    })
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>();
+        let mut rows = Vec::with_capacity(row_count);
+        for row in frame.cells.iter().take(row_count) {
+            let mut out = String::with_capacity(row.len());
+            for cell in row {
+                let [fg, bg] = cell.default_colors;
+                out.push(char::from(
+                    b'0' + u8::from(fg) + 2 * u8::from(bg) + 4 * u8::from(cell.style.inverse),
+                ));
+            }
+            rows.push(out);
+        }
         value["color_roles"] = json!({"inherit": frame.inherit_colors, "rows": rows});
         if let Some(ansi_rows) = &frame.ansi_rows {
             value["color_roles"]["ansi_rows"] = json!(ansi_rows);
@@ -894,6 +936,35 @@ mod tests {
         assert_eq!(links[0]["uri"], "https://example.com/");
         assert_eq!(links[0]["start"], 0);
         assert_eq!(links[0]["end"], 3);
+    }
+
+    #[test]
+    fn frame_value_serializes_all_underline_variants_and_wrapped_links() {
+        let mut terminal = ghostty_vt::Terminal::new(ghostty_vt::TerminalOptions {
+            cols: 12,
+            rows: 5,
+            max_scrollback: 1024,
+        })
+        .unwrap();
+        terminal.vt_write(
+            b"\x1b[4:0m0\x1b[4:1m1\x1b[4:2m2\x1b[4:3m3\x1b[4:4m4\x1b[4:5m5\x1b[0m\r\n\
+              go https://a.example/long",
+        );
+        let frame = rex_rune::terminal::Renderer::new()
+            .unwrap()
+            .frame(&terminal)
+            .unwrap();
+        let value = frame_value(&frame, false);
+        let expected = ["none", "single", "double", "curly", "dotted", "dashed"];
+        for (col, want) in expected.into_iter().enumerate() {
+            assert_eq!(value["cells"][0][col]["text"], col.to_string());
+            assert_eq!(value["cells"][0][col]["underline"], want);
+        }
+        let links = value["links"].as_array().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0]["uri"], "https://a.example/long");
+        assert_eq!(links[0]["start"], 15);
+        assert_eq!(links[0]["end"], 36);
     }
 
     #[test]
