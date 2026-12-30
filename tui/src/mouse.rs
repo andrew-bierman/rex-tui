@@ -14,7 +14,10 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    borrow::Cow,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone)]
 pub(crate) struct Target {
@@ -29,11 +32,20 @@ impl Target {
     }
 
     pub fn for_grid(state: &Value, grid: Grid) -> Option<Self> {
+        if state["connected"] != true || state["hosts"]["pending"] == true {
+            return None;
+        }
+        let exists = items(&state["panes"]).iter().any(|pane| {
+            pane["pane"] == grid.pane
+                && pane["terminal"]["connected"] == true
+                && pane["terminal"]["generation"] == grid.generation
+        });
+        if !exists {
+            return None;
+        }
         let mut scope = targeted(state, "select_pane");
         scope["pane"] = json!(grid.pane);
-        let target = Self { grid, scope };
-        target.pane(state)?;
-        Some(target)
+        Some(Self { grid, scope })
     }
 
     pub fn pane<'a>(&self, state: &'a Value) -> Option<&'a Value> {
@@ -345,28 +357,29 @@ impl List {
             return;
         }
         let bounds = self.bounds(area, rows.len());
-        let title: String = title.chars().filter(|c| !c.is_control()).collect();
+        let title: Cow<'_, str> = if title.chars().any(char::is_control) {
+            Cow::Owned(title.chars().filter(|c| !c.is_control()).collect())
+        } else {
+            Cow::Borrowed(title)
+        };
         let title = format!(" {} ", fit(&title, usize::from(bounds.width) - 4));
-        let mut lines: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, (label, enabled))| {
-                if !enabled {
-                    return Line::styled(
-                        format!("  {label} (unavailable)"),
-                        Style::new().fg(chrome.muted),
-                    );
-                }
-                if self.cursor == index {
-                    Line::styled(
-                        format!("› {label:<width$}", width = usize::from(bounds.width) - 4),
-                        chrome.selection(),
-                    )
-                } else {
-                    Line::raw(format!("  {label}"))
-                }
-            })
-            .collect();
+        let mut lines = Vec::with_capacity(rows.len() + 1);
+        for (index, (label, enabled)) in rows.iter().enumerate() {
+            let line = if !enabled {
+                Line::styled(
+                    format!("  {label} (unavailable)"),
+                    Style::new().fg(chrome.muted),
+                )
+            } else if self.cursor == index {
+                Line::styled(
+                    format!("› {label:<width$}", width = usize::from(bounds.width) - 4),
+                    chrome.selection(),
+                )
+            } else {
+                Line::raw(format!("  {label}"))
+            };
+            lines.push(line);
+        }
         lines.push(Line::styled("  Esc Dismiss", Style::new().bold()));
         frame.render_widget(Clear, bounds);
         frame.render_widget(
@@ -545,11 +558,8 @@ impl TabMenu {
             .filter(|label| !label.trim().is_empty())
             .unwrap_or("Tab");
         let enabled = Self::enabled(state);
-        let rows: Vec<_> = TabChoice::ITEMS
-            .iter()
-            .zip(enabled)
-            .map(|((_, label), enabled)| (*label, enabled))
-            .collect();
+        let rows: [(&str, bool); 6] =
+            std::array::from_fn(|index| (TabChoice::ITEMS[index].1, enabled[index]));
         self.list.draw(frame, chrome, title, &rows);
     }
 }
@@ -599,17 +609,18 @@ impl DividerDrag {
                 let pointer = if horizontal { at.x } else { at.y };
                 // Both borders that meet at the divider.
                 let held = split.contains(at) && (pointer + 1 == from || pointer == from);
-                held.then(|| Self {
-                    target: targeted(state, "workspace"),
-                    divider: divider.clone(),
-                    split,
-                    from,
-                    to: from,
-                    grab: from - pointer,
-                })
+                held.then_some((divider, split, from, from - pointer))
             })
             // Where splits meet, the innermost one.
-            .min_by_key(|drag| u32::from(drag.split.width) * u32::from(drag.split.height))
+            .min_by_key(|(_, split, _, _)| u32::from(split.width) * u32::from(split.height))
+            .map(|(divider, split, from, grab)| Self {
+                target: targeted(state, "workspace"),
+                divider: divider.clone(),
+                split,
+                from,
+                to: from,
+                grab,
+            })
     }
 
     fn horizontal(&self) -> bool {
