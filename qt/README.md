@@ -139,3 +139,23 @@ The Qt resources reference the existing IBM Plex Mono Regular font from `vendor/
 Activity reads unopened-session coverage, status, progress and ages from the public core cache. Its native list preserves captured selection across report updates, supports priority/session views and navigation, and shares local seen/mute semantics with tab/session words. Tab/header/sidebar/Activity program cues use the existing licensed Symbols Nerd Font. The MIT name-mapping policy follows Rune, while generic family glyphs intentionally differ from Superlogical's branded artwork; those artwork files and their distinct notices are not bundled by Qt. Icon count and colour policies apply consistently across these surfaces.
 
 Insert path and Go to directory use a captured native browser; directory changes insert quoted text without Enter. Recent paths use the separate endpoint-scoped Qt profile. Local file URLs from clipboard or drag/drop use the core uploader on supported servers; API 10 refuses them visibly. Already-dispatched uploads have no public cancellation/progress/completion interface, so Qt reports only that the request was submitted. Downloads are a separate remaining capability.
+
+Settings → Integrations invokes the local `rex skill` command with
+`--autostart=false`, shows its JSON dry-run file-change preview, and requires
+confirmation before setup or removal. The explicit conflict replacement and
+session naming choices are passed to Rex; Rex retains responsibility for file
+ownership. OMP uses Rex's Pi target because those agents share skill files.
+
+Settings → Updates checks the public core's signed release metadata on demand,
+keeping verified version state beside the separate Qt profile. This is guidance
+for the reused Rune core, not a Qt binary update service. Update this source
+checkout and rebuild Qt and its private backend together. No installer, pacman
+helper, or application replacement is available from Qt. Settings → About shows
+the Qt runtime and reused core identity, dependency licenses and a fixed safe
+report; copying it includes no hosts, endpoints, sessions, paths or environment.
+
+`scripts/qt-maintenance-private.py --driver <test-driver> --backend <backend>`
+checks native Qt controls with software/offscreen rendering and fake local Rex
+outputs in a disposable HOME. It creates no real Rex sessions and invokes no
+installed client or installer. Signature acceptance/tampering is also covered by
+`cargo test --locked --no-default-features --lib minisign_verification_accepts_valid`.

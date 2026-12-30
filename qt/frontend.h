@@ -35,6 +35,10 @@ public:
     Q_INVOKABLE void selectWindow(const QString &id);
     Q_INVOKABLE void selectPane(const QString &id);
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE QString maintenanceReport() const;
+    Q_INVOKABLE QString maintenanceLicenses() const;
+    Q_INVOKABLE void copyMaintenanceReport();
+    Q_INVOKABLE void maintenanceAction(const QString &action, const QVariantMap &args = {});
     Q_INVOKABLE void serverAction(const QString &action, quint64 requestId = 0, const QString &text = {});
     Q_INVOKABLE void reloadShortcuts();
     Q_INVOKABLE quint64 savePreferences(const QVariantMap &patch);
